@@ -1,0 +1,101 @@
+package com.campusResolve.service;
+
+import com.campusResolve.common.AppException;
+import com.campusResolve.dto.AuthResponse;
+import com.campusResolve.dto.LoginRequest;
+import com.campusResolve.dto.RefreshRequest;
+import com.campusResolve.dto.UserResponse;
+import com.campusResolve.entity.RefreshToken;
+import com.campusResolve.entity.User;
+import com.campusResolve.enums.AccountStatus;
+import com.campusResolve.repository.RefreshTokenRepository;
+import com.campusResolve.repository.UserRepository;
+import com.campusResolve.security.JWTService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.Base64;
+
+@Service
+public class AuthService {
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final JWTService jwtService;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final long refreshTtlMs;
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, JWTService jwtService,
+                       RefreshTokenRepository refreshTokenRepository,
+                       @Value("${app.jwt.refresh-expiration-ms:2592000000}") long refreshTtlMs) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.refreshTtlMs = refreshTtlMs;
+    }
+
+    @Transactional
+    public AuthResponse login(LoginRequest request) {
+        User user = userRepository.findByEmail(request.email().trim().toLowerCase())
+                .orElseThrow(AppException::invalidCredentials);
+
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            throw AppException.invalidCredentials();
+        }
+        if (user.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw AppException.forbidden("ACCOUNT_NOT_ACTIVE", "This account is not active");
+        }
+        return createAuthResponse(user, Instant.now());
+    }
+
+    @Transactional
+    public AuthResponse refresh(RefreshRequest request) {
+        Instant now = Instant.now();
+        RefreshToken current = refreshTokenRepository.findByTokenHashForUpdate(hash(request.refreshToken()))
+                .filter(token -> token.getRevokedAt() == null && token.getExpiresAt().isAfter(now))
+                .orElseThrow(() -> AppException.unauthorized(
+                        "INVALID_REFRESH_TOKEN", "Refresh token is invalid or expired"));
+        User user = current.getUser();
+        if (user.getAccountStatus() != AccountStatus.ACTIVE) {
+            current.revoke(now);
+            throw AppException.forbidden("ACCOUNT_NOT_ACTIVE", "This account is not active");
+        }
+        current.revoke(now);
+        return createAuthResponse(user, now);
+    }
+
+    public UserResponse me(Long userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "User not found"));
+        return UserResponse.from(user);
+    }
+
+    private AuthResponse createAuthResponse(User user, Instant now) {
+        byte[] random = new byte[32];
+        secureRandom.nextBytes(random);
+        String rawRefreshToken = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+        refreshTokenRepository.save(new RefreshToken(user, hash(rawRefreshToken), now.plusMillis(refreshTtlMs)));
+        return new AuthResponse(jwtService.generateToken(user), "Bearer",
+                jwtService.getAccessTtlSeconds(), rawRefreshToken, refreshTtlMs / 1000,
+                UserResponse.from(user));
+    }
+
+    private String hash(String token) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(token.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is required by the Java runtime", ex);
+        }
+    }
+}

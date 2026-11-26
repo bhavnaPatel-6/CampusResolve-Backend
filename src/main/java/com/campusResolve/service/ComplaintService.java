@@ -1,0 +1,608 @@
+package com.campusResolve.service;
+
+import com.campusResolve.common.AppException;
+import com.campusResolve.dto.ComplaintResponse;
+import com.campusResolve.dto.CreateComplaintRequest;
+import com.campusResolve.dto.AdminDashboardResponse;
+import com.campusResolve.dto.TimelineEntryResponse;
+import com.campusResolve.dto.UserResponse;
+import com.campusResolve.dto.WorkloadResponse;
+import com.campusResolve.dto.PageResponse;
+import com.campusResolve.dto.SharedComplaintResponse;
+import com.campusResolve.entity.*;
+import com.campusResolve.enums.AccountStatus;
+import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.Priority;
+import com.campusResolve.enums.Role;
+import com.campusResolve.repository.*;
+import com.campusResolve.security.AuthUser;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Page;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.Year;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+
+@Service
+public class ComplaintService {
+
+    private static final List<ComplaintStatus> OPEN_STATUSES = List.of(
+            ComplaintStatus.SUBMITTED,
+            ComplaintStatus.ASSIGNED,
+            ComplaintStatus.IN_PROGRESS,
+            ComplaintStatus.WAITING_FOR_USER,
+            ComplaintStatus.REOPENED);
+
+    private final ComplaintRepository complaintRepository;
+    private final ComplaintStatusHistoryRepository historyRepository;
+    private final CategoryRepository categoryRepository;
+    private final LocationRepository locationRepository;
+    private final UserRepository userRepository;
+    private final SlaRuleRepository slaRuleRepository;
+
+    public ComplaintService(ComplaintRepository complaintRepository,
+                            ComplaintStatusHistoryRepository historyRepository,
+                            CategoryRepository categoryRepository,
+                            LocationRepository locationRepository,
+                            UserRepository userRepository,
+                            SlaRuleRepository slaRuleRepository) {
+        this.complaintRepository = complaintRepository;
+        this.historyRepository = historyRepository;
+        this.categoryRepository = categoryRepository;
+        this.locationRepository = locationRepository;
+        this.userRepository = userRepository;
+        this.slaRuleRepository = slaRuleRepository;
+    }
+
+    // ------------------------------------------------------------------ Step 8: submit
+
+    @Transactional
+    public ComplaintResponse create(CreateComplaintRequest request, Long userId) {
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"));
+
+        Category category = categoryRepository.findById(request.categoryId())
+                .orElseThrow(() -> AppException.badRequest("INVALID_CATEGORY", "Category not found"));
+        if (!category.isActive()) {
+            throw AppException.badRequest("INVALID_CATEGORY", "Category not found");
+        }
+
+        Location location = null;
+        if (request.locationId() != null) {
+            location = locationRepository.findById(request.locationId())
+                    .orElseThrow(() -> AppException.badRequest("INVALID_LOCATION", "Location not found"));
+            if (!location.isActive()) {
+                throw AppException.badRequest("INVALID_LOCATION", "Location not found");
+            }
+        }
+
+        // Department aur priority backend tay karta hai, app nahi
+        Department department = category.getDepartment();
+        Priority priority = decidePriority(category, request.priority());
+
+        SlaRule sla = slaRuleRepository.findByPriority(priority)
+                .orElseThrow(() -> new IllegalStateException("No SLA rule for " + priority));
+        Instant now = Instant.now();
+
+        Complaint complaint = new Complaint(
+                request.title().trim(),
+                request.description().trim(),
+                category, department, location, priority, user,
+                now.plus(Duration.ofMinutes(sla.getResponseMinutes())),
+                now.plus(Duration.ofMinutes(sla.getResolutionMinutes())));
+        complaint.setBusNumber(blankToNull(request.busNumber()));
+        complaint.setRoute(blankToNull(request.route()));
+        complaint.setStop(blankToNull(request.stop()));
+        complaint.setShared(request.shared());
+
+        complaintRepository.save(complaint);
+
+        // Tracking ID: save ke baad id milti hai, usse banate hain (CMP-2026-000123)
+        complaint.setTrackingId(String.format("CMP-%d-%06d", Year.now().getValue(), complaint.getId()));
+
+        // Timeline ki pehli entry
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, null, ComplaintStatus.SUBMITTED, user, "Complaint submitted"));
+
+        User supervisor = leastLoadedSupervisor(department);
+        if (supervisor != null) {
+            complaint.setAssignedSupervisor(supervisor);
+            complaint.setStatus(ComplaintStatus.ASSIGNED);
+            historyRepository.save(new ComplaintStatusHistory(
+                    complaint, ComplaintStatus.SUBMITTED, ComplaintStatus.ASSIGNED,
+                    null, "Automatically assigned to supervisor " + supervisor.getId()));
+        }
+
+        return ComplaintResponse.from(complaint);
+    }
+
+    // ------------------------------------------------------------------ Step 9: view, timeline, cancel
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> myComplaints(Long userId, ComplaintStatus status,
+                                                        Priority priority, int page, int size) {
+        Page<Complaint> complaints = complaintRepository.findSubmittedFiltered(
+                userId, status, priority, pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<SharedComplaintResponse> sharedComplaints(AuthUser auth, ComplaintStatus status,
+                                                                  Priority priority, int page, int size) {
+        if (auth.role() != Role.USER) {
+            throw AppException.forbidden("USER_REQUIRED", "Student access is required");
+        }
+        User user = userRepository.findById(auth.id())
+                .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"));
+        PageRequest request = pageRequest(page, size);
+        if (user.getCampus() == null) {
+            return PageResponse.from(Page.empty(request), SharedComplaintResponse::from);
+        }
+        Page<Complaint> complaints = complaintRepository.findSharedByCampus(
+                user.getCampus().getId(), status, priority, request);
+        return PageResponse.from(complaints, SharedComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> supervisorAssigned(AuthUser auth, ComplaintStatus status,
+                                                              Priority priority, boolean criticalOnly,
+                                                              boolean overdueOnly, boolean dueSoonOnly,
+                                                              int page, int size) {
+        if (auth.role() != Role.SUPERVISOR) {
+            throw AppException.forbidden("SUPERVISOR_REQUIRED", "Supervisor access is required");
+        }
+        Instant now = Instant.now();
+        Page<Complaint> complaints = complaintRepository.findSupervisorQueue(
+                auth.id(), OPEN_STATUSES, status, priority, criticalOnly, overdueOnly, dueSoonOnly,
+                now, now.plus(Duration.ofHours(24)), pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public WorkloadResponse supervisorWorkload(AuthUser auth) {
+        if (auth.role() != Role.SUPERVISOR) {
+            throw AppException.forbidden("SUPERVISOR_REQUIRED", "Supervisor access is required");
+        }
+        User supervisor = userRepository.findById(auth.id())
+                .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"));
+        long count = complaintRepository.countByAssignedSupervisorIdAndStatusIn(auth.id(), OPEN_STATUSES);
+        return new WorkloadResponse(supervisor.getId(), supervisor.getName(), count);
+    }
+
+    @Transactional(readOnly = true)
+    public ComplaintResponse getByTrackingId(String trackingId, AuthUser auth) {
+        return ComplaintResponse.from(findViewable(trackingId, auth));
+    }
+
+    @Transactional(readOnly = true)
+    public List<TimelineEntryResponse> timeline(String trackingId, AuthUser auth) {
+        Complaint complaint = findViewable(trackingId, auth);
+        return historyRepository.findByComplaintIdOrderByCreatedAtAsc(complaint.getId())
+                .stream().map(TimelineEntryResponse::from).toList();
+    }
+
+    @Transactional
+    public ComplaintResponse cancel(String trackingId, String reason, AuthUser auth) {
+        // Sirf owner cancel kar sakta hai; baaki ko 404
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .filter(c -> c.getSubmittedBy().getId().equals(auth.id()))
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+
+        ComplaintStatus old = complaint.getStatus();
+        if (old != ComplaintStatus.SUBMITTED && old != ComplaintStatus.ASSIGNED) {
+            throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                    "A complaint can only be cancelled before work has started");
+        }
+
+        complaint.setStatus(ComplaintStatus.CANCELLED);
+        String note = (reason == null || reason.isBlank())
+                ? "Cancelled by user"
+                : "Cancelled by user: " + reason.trim();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, old, ComplaintStatus.CANCELLED, complaint.getSubmittedBy(), note));
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional
+    public ComplaintResponse forward(String trackingId, Long assigneeId, String note, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        requireStaffAccess(complaint, auth);
+
+        if (complaint.getStatus() == ComplaintStatus.CLOSED
+                || complaint.getStatus() == ComplaintStatus.CANCELLED) {
+            throw AppException.conflict("COMPLAINT_NOT_OPEN", "A closed or cancelled complaint cannot be forwarded");
+        }
+
+        User target = userRepository.findById(assigneeId)
+                .filter(user -> user.getAccountStatus() == AccountStatus.ACTIVE)
+                .filter(user -> canReceive(complaint, user))
+                .orElseThrow(() -> AppException.badRequest(
+                        "INVALID_ASSIGNEE", "The selected assignee is not active or eligible for this department"));
+
+        ComplaintStatus oldStatus = complaint.getStatus();
+        complaint.setAssignedSupervisor(target);
+        if (oldStatus == ComplaintStatus.SUBMITTED) {
+            complaint.setStatus(ComplaintStatus.ASSIGNED);
+        }
+        String details = (note == null || note.isBlank()) ? "" : ": " + note.trim();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, oldStatus, complaint.getStatus(), userFor(auth),
+                "Complaint forwarded to " + target.getRole() + " " + target.getId() + details));
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional
+    public ComplaintResponse startWork(String trackingId, String note, AuthUser auth) {
+        return transition(trackingId, ComplaintStatus.IN_PROGRESS,
+                List.of(ComplaintStatus.ASSIGNED, ComplaintStatus.REOPENED), note, auth);
+    }
+
+    @Transactional
+    public ComplaintResponse waitForUser(String trackingId, String note, AuthUser auth) {
+        return transition(trackingId, ComplaintStatus.WAITING_FOR_USER,
+                List.of(ComplaintStatus.IN_PROGRESS), note, auth);
+    }
+
+    @Transactional
+    public ComplaintResponse resolve(String trackingId, String note, AuthUser auth) {
+        Complaint complaint = transitionComplaint(trackingId, ComplaintStatus.RESOLVED,
+                List.of(ComplaintStatus.IN_PROGRESS), note, auth);
+        complaint.setResolvedAt(Instant.now());
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional
+    public ComplaintResponse confirmResolution(String trackingId, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .filter(c -> c.getSubmittedBy().getId().equals(auth.id()))
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (complaint.getStatus() != ComplaintStatus.RESOLVED) {
+            throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                    "Only a resolved complaint can be confirmed");
+        }
+        complaint.setStatus(ComplaintStatus.CLOSED);
+        complaint.setClosedAt(Instant.now());
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED,
+                userFor(auth), "Resolution confirmed by complainant"));
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional
+    public ComplaintResponse reopen(String trackingId, String reason, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .filter(c -> c.getSubmittedBy().getId().equals(auth.id()))
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (complaint.getStatus() != ComplaintStatus.RESOLVED
+                && complaint.getStatus() != ComplaintStatus.CLOSED) {
+            throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                    "Only a resolved or closed complaint can be reopened");
+        }
+
+        ComplaintStatus oldStatus = complaint.getStatus();
+        complaint.setStatus(ComplaintStatus.REOPENED);
+        complaint.setClosedAt(null);
+        complaint.setResolvedAt(null);
+        complaint.incrementReopenCount();
+        User supervisor = leastLoadedSupervisor(complaint.getDepartment());
+        complaint.setAssignedSupervisor(supervisor);
+        String note = "Reopened by complainant: " + reason.trim();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, oldStatus, ComplaintStatus.REOPENED, userFor(auth), note));
+        if (supervisor != null) {
+            historyRepository.save(new ComplaintStatusHistory(
+                    complaint, ComplaintStatus.REOPENED, ComplaintStatus.REOPENED,
+                    null, "Reassigned to supervisor " + supervisor.getId()));
+        }
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> unassigned(AuthUser auth, ComplaintStatus status,
+                                                      Priority priority, int page, int size) {
+        requireAdmin(auth);
+        Long departmentId = adminDepartmentId(auth);
+        Page<Complaint> complaints = complaintRepository.findAdminUnassigned(
+                OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
+                pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> assignedTo(Long userId, ComplaintStatus status,
+                                                      Priority priority, int page, int size, AuthUser auth) {
+        requireAdmin(auth);
+        Long departmentId = adminDepartmentId(auth);
+        Page<Complaint> complaints = complaintRepository.findAdminAssigned(
+                userId, OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
+                pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public List<UserResponse> eligibleAssignees(Long complaintId, AuthUser auth) {
+        requireAdmin(auth);
+        Complaint complaint = complaintRepository.findById(complaintId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (auth.role() != Role.SUPER_ADMIN && !adminCanView(complaint, auth.id())) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+        return userRepository.findByRoleInAndAccountStatus(
+                        List.of(Role.SUPERVISOR, Role.ADMIN, Role.SUPER_ADMIN), AccountStatus.ACTIVE)
+                .stream()
+                .filter(user -> canReceive(complaint, user))
+                .map(UserResponse::from)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public AdminDashboardResponse adminDashboard(AuthUser auth) {
+        requireAdmin(auth);
+        List<Complaint> visible = complaintRepository.findByStatusIn(OPEN_STATUSES).stream()
+                .filter(complaint -> auth.role() == Role.SUPER_ADMIN || adminCanView(complaint, auth.id()))
+                .toList();
+        long unassigned = visible.stream().filter(c -> c.getAssignedSupervisor() == null).count();
+        long responseBreaches = visible.stream().filter(complaint -> complaint.isResponseBreached()).count();
+        long resolutionBreaches = visible.stream().filter(complaint -> complaint.isResolutionBreached()).count();
+        List<WorkloadResponse> workload = userRepository
+                .findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE)
+                .stream()
+                .map(supervisor -> {
+                    long count = complaintRepository.findByAssignedSupervisorIdAndStatusInOrderByCreatedAtAsc(
+                                    supervisor.getId(), OPEN_STATUSES)
+                            .stream()
+                            .filter(complaint -> auth.role() == Role.SUPER_ADMIN
+                                    || adminCanView(complaint, auth.id()))
+                            .count();
+                    return new WorkloadResponse(supervisor.getId(), supervisor.getName(), count);
+                })
+                .toList();
+        return new AdminDashboardResponse(unassigned, responseBreaches, resolutionBreaches, workload);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TimelineEntryResponse> auditLogs(String trackingId, int page, int size, AuthUser auth) {
+        requireAdmin(auth);
+        if (trackingId != null && !trackingId.isBlank()) {
+            Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                    .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+            if (auth.role() != Role.SUPER_ADMIN && !adminCanView(complaint, auth.id())) {
+                throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+            }
+            return historyRepository.findByComplaintIdOrderByCreatedAtAsc(complaint.getId())
+                    .stream().map(TimelineEntryResponse::from).toList();
+        }
+        PageRequest pageRequest = PageRequest.of(page, size);
+        User admin = auth.role() == Role.ADMIN
+                ? userRepository.findById(auth.id())
+                    .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"))
+                : null;
+        if (auth.role() == Role.SUPER_ADMIN) {
+            return historyRepository.findAllByOrderByCreatedAtDesc(pageRequest)
+                    .stream().map(TimelineEntryResponse::from).toList();
+        }
+        if (admin == null) {
+            throw AppException.unauthorized("USER_NOT_FOUND", "Administrator account was not found");
+        }
+        Department department = admin.getDepartment();
+        if (department == null) {
+            return historyRepository.findForUnrestrictedDepartments(pageRequest)
+                    .stream().map(TimelineEntryResponse::from).toList();
+        }
+        return historyRepository.findByDepartmentId(department.getId(), pageRequest)
+                .stream().map(TimelineEntryResponse::from).toList();
+    }
+
+    @Transactional
+    public ComplaintResponse adminReassign(String trackingId, Long assigneeId, String note, AuthUser auth) {
+        requireAdmin(auth);
+        return forward(trackingId, assigneeId, note, auth);
+    }
+
+    @Transactional
+    public ComplaintResponse adminChangePriority(String trackingId, Priority newPriority, AuthUser auth) {
+        requireAdmin(auth);
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (auth.role() != Role.SUPER_ADMIN && !adminCanView(complaint, auth.id())) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+        Priority oldPriority = complaint.getPriority();
+        if (oldPriority == newPriority) {
+            return ComplaintResponse.from(complaint);
+        }
+        complaint.setPriority(newPriority);
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, complaint.getStatus(), complaint.getStatus(), userFor(auth),
+                "Priority changed from " + oldPriority + " to " + newPriority));
+        return ComplaintResponse.from(complaint);
+    }
+
+    // Complaint milti hai sirf tab jab dekhne ka haq ho, warna 404
+    public Complaint findViewable(String trackingId, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (!canView(complaint, auth)) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+        return complaint;
+    }
+
+    @Transactional(readOnly = true)
+    public Complaint findViewable(Long complaintId, AuthUser auth) {
+        Complaint complaint = complaintRepository.findById(complaintId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (!canView(complaint, auth)) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+        return complaint;
+    }
+
+    @Transactional
+    public Complaint findViewableForUpdate(Long complaintId, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByIdForUpdate(complaintId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (!canView(complaint, auth)) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+        return complaint;
+    }
+
+    private boolean canView(Complaint complaint, AuthUser auth) {
+        if (complaint.getSubmittedBy().getId().equals(auth.id())) {
+            return true; // apni complaint
+        }
+        return switch (auth.role()) {
+            case SUPER_ADMIN -> true;
+            case ADMIN -> adminCanView(complaint, auth.id());
+            case SUPERVISOR -> complaint.getAssignedSupervisor() != null
+                    && complaint.getAssignedSupervisor().getId().equals(auth.id());
+            case USER -> false;
+        };
+    }
+
+    private boolean adminCanView(Complaint complaint, Long adminId) {
+        User admin = userRepository.findById(adminId).orElse(null);
+        if (admin == null) {
+            return false;
+        }
+        Department adminDept = admin.getDepartment();   // null = sab departments
+        Department complaintDept = complaint.getDepartment();
+
+        if (complaintDept.isRestricted()) {
+            // Confidential cell: sirf usi department ka admin
+            return adminDept != null && Objects.equals(adminDept.getId(), complaintDept.getId());
+        }
+        return adminDept == null || Objects.equals(adminDept.getId(), complaintDept.getId());
+    }
+
+    private ComplaintResponse transition(String trackingId, ComplaintStatus target,
+                                         List<ComplaintStatus> allowed, String note, AuthUser auth) {
+        return ComplaintResponse.from(transitionComplaint(trackingId, target, allowed, note, auth));
+    }
+
+    private Complaint transitionComplaint(String trackingId, ComplaintStatus target,
+                                          List<ComplaintStatus> allowed, String note, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        requireStaffAccess(complaint, auth);
+        ComplaintStatus oldStatus = complaint.getStatus();
+        if (!allowed.contains(oldStatus)) {
+            throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                    "The complaint cannot move from " + oldStatus + " to " + target);
+        }
+        complaint.setStatus(target);
+        if (target == ComplaintStatus.RESOLVED) {
+            complaint.setResolvedAt(Instant.now());
+        }
+        String message = note == null || note.isBlank() ? "Status changed by staff" : note.trim();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, oldStatus, target, userFor(auth), message));
+        return complaint;
+    }
+
+    private void requireStaffAccess(Complaint complaint, AuthUser auth) {
+        if (auth.role() == Role.SUPER_ADMIN) {
+            return;
+        }
+        if (auth.role() == Role.ADMIN && adminCanView(complaint, auth.id())) {
+            return;
+        }
+        if (auth.role() == Role.SUPERVISOR && complaint.getAssignedSupervisor() != null
+                && complaint.getAssignedSupervisor().getId().equals(auth.id())) {
+            return;
+        }
+        throw AppException.forbidden("COMPLAINT_ACTION_NOT_ALLOWED",
+                "Only the assigned staff member or an authorized administrator can manage this complaint");
+    }
+
+    private void requireAdmin(AuthUser auth) {
+        if (auth.role() != Role.ADMIN && auth.role() != Role.SUPER_ADMIN) {
+            throw AppException.forbidden("ADMIN_REQUIRED", "Administrator access is required");
+        }
+    }
+
+    private Long adminDepartmentId(AuthUser auth) {
+        if (auth.role() == Role.SUPER_ADMIN) {
+            return null;
+        }
+        User admin = userRepository.findById(auth.id())
+                .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"));
+        return admin.getDepartment() == null ? null : admin.getDepartment().getId();
+    }
+
+    private PageRequest pageRequest(int page, int size) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw AppException.badRequest("INVALID_PAGE",
+                    "Page must be non-negative and size must be between 1 and 100");
+        }
+        return PageRequest.of(page, size);
+    }
+
+    private User leastLoadedSupervisor(Department department) {
+        return userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE)
+                .stream()
+                .filter(user -> user.getDepartment() == null
+                        ? !department.isRestricted()
+                        : Objects.equals(user.getDepartment().getId(), department.getId()))
+                .min(Comparator
+                        .comparingLong((User user) -> complaintRepository.countByAssignedSupervisorIdAndStatusNotIn(
+                                user.getId(), List.of(ComplaintStatus.RESOLVED,
+                                        ComplaintStatus.CLOSED, ComplaintStatus.CANCELLED)))
+                        .thenComparingLong(user -> user.getId()))
+                .orElse(null);
+    }
+
+    private boolean canReceive(Complaint complaint, User user) {
+        if (user.getRole() == Role.SUPER_ADMIN) {
+            return true;
+        }
+        Department targetDepartment = user.getDepartment();
+        if (targetDepartment == null) {
+            return user.getRole() == Role.SUPERVISOR && !complaint.getDepartment().isRestricted()
+                    || user.getRole() == Role.ADMIN && !complaint.getDepartment().isRestricted();
+        }
+        if (!Objects.equals(targetDepartment.getId(), complaint.getDepartment().getId())) {
+            return false;
+        }
+        return user.getRole() == Role.SUPERVISOR || user.getRole() == Role.ADMIN;
+    }
+
+    private User userFor(AuthUser auth) {
+        return userRepository.findById(auth.id())
+                .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /*
+     * Priority ka rule:
+     *  1. Category "forceCritical" ho (exposed wiring, fire...) -> hamesha CRITICAL
+     *  2. Warna user ka bataya priority sirf upar (zyada urgent) le ja sakta hai, neeche nahi
+     *  3. User khud CRITICAL nahi maang sakta, uska maximum HIGH hai
+     */
+    private Priority decidePriority(Category category, Priority requested) {
+        if (category.isForceCritical()) {
+            return Priority.CRITICAL;
+        }
+        Priority result = category.getDefaultPriority();
+        if (requested != null) {
+            Priority capped = (requested == Priority.CRITICAL) ? Priority.HIGH : requested;
+            if (capped.ordinal() < result.ordinal()) { // enum order: CRITICAL, HIGH, MEDIUM, LOW
+                result = capped;
+            }
+        }
+        return result;
+    }
+
+    private static String blankToNull(String s) {
+        return (s == null || s.isBlank()) ? null : s.trim();
+    }
+}

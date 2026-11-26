@@ -1,0 +1,201 @@
+package com.campusResolve.service;
+
+import com.campusResolve.common.AppException;
+import com.campusResolve.dto.CreateComplaintRequest;
+import com.campusResolve.dto.PageResponse;
+import com.campusResolve.entity.Category;
+import com.campusResolve.entity.Complaint;
+import com.campusResolve.entity.Department;
+import com.campusResolve.entity.SlaRule;
+import com.campusResolve.entity.User;
+import com.campusResolve.enums.AccountStatus;
+import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.Priority;
+import com.campusResolve.enums.Role;
+import com.campusResolve.repository.CategoryRepository;
+import com.campusResolve.repository.ComplaintRepository;
+import com.campusResolve.repository.ComplaintStatusHistoryRepository;
+import com.campusResolve.repository.LocationRepository;
+import com.campusResolve.repository.SlaRuleRepository;
+import com.campusResolve.repository.UserRepository;
+import com.campusResolve.security.AuthUser;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class ComplaintServiceTest {
+
+    private ComplaintRepository complaintRepository;
+    private UserRepository userRepository;
+    private CategoryRepository categoryRepository;
+    private SlaRuleRepository slaRuleRepository;
+    private ComplaintService complaintService;
+
+    @BeforeEach
+    void setUp() {
+        complaintRepository = mock(ComplaintRepository.class);
+        ComplaintStatusHistoryRepository historyRepository = mock(ComplaintStatusHistoryRepository.class);
+        categoryRepository = mock(CategoryRepository.class);
+        LocationRepository locationRepository = mock(LocationRepository.class);
+        userRepository = mock(UserRepository.class);
+        slaRuleRepository = mock(SlaRuleRepository.class);
+        complaintService = new ComplaintService(complaintRepository, historyRepository,
+                categoryRepository, locationRepository, userRepository, slaRuleRepository);
+    }
+
+    @Test
+    void createsComplaintAndAssignsLeastLoadedActiveSupervisor() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        User supervisor = new User("Supervisor", "supervisor@example.test", "hash", Role.SUPERVISOR);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE))
+                .thenReturn(List.of(supervisor));
+        when(slaRuleRepository.findByPriority(Priority.MEDIUM))
+                .thenReturn(Optional.of(new SlaRule(Priority.MEDIUM, 60, 480)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null, null, null, null, null), 1L);
+
+        assertEquals(ComplaintStatus.ASSIGNED, response.status());
+        assertEquals("Supervisor", response.assigneeName());
+    }
+
+    @Test
+    void complaintSharingRequiresExplicitCreateOptIn() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(slaRuleRepository.findByPriority(Priority.MEDIUM))
+                .thenReturn(Optional.of(new SlaRule(Priority.MEDIUM, 60, 480)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null,
+                        null, null, null, null, true), 1L);
+
+        assertTrue(response.shared());
+    }
+
+    @Test
+    void resolvesConfirmsAndReopensComplaintWithExpectedStatusTransitions() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = mock(User.class);
+        when(owner.getId()).thenReturn(1L);
+        User supervisor = mock(User.class);
+        when(supervisor.getId()).thenReturn(2L);
+        when(supervisor.getDepartment()).thenReturn(department);
+        when(supervisor.getRole()).thenReturn(Role.SUPERVISOR);
+        when(supervisor.getAccountStatus()).thenReturn(AccountStatus.ACTIVE);
+
+        Complaint complaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        complaint.setTrackingId("CMP-2026-000001");
+        complaint.setAssignedSupervisor(supervisor);
+        complaint.setStatus(ComplaintStatus.ASSIGNED);
+        when(complaintRepository.findByTrackingId("CMP-2026-000001")).thenReturn(Optional.of(complaint));
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(userRepository.findById(2L)).thenReturn(Optional.of(supervisor));
+        when(userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE))
+                .thenReturn(List.of(supervisor));
+
+        AuthUser supervisorAuth = new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR);
+        complaintService.startWork("CMP-2026-000001", null, supervisorAuth);
+        var resolved = complaintService.resolve("CMP-2026-000001", "Fixed", supervisorAuth);
+        Instant resolvedAt = complaint.getResolvedAt();
+        var closed = complaintService.confirmResolution(
+                "CMP-2026-000001", new AuthUser(1L, "student@example.test", Role.USER));
+        Instant closedAt = complaint.getClosedAt();
+        var reopened = complaintService.reopen(
+                "CMP-2026-000001", "Still not fixed", new AuthUser(1L, "student@example.test", Role.USER));
+
+        assertEquals(ComplaintStatus.RESOLVED, resolved.status());
+        assertNotNull(resolvedAt);
+        assertEquals(ComplaintStatus.CLOSED, closed.status());
+        assertNotNull(closedAt);
+        assertEquals(ComplaintStatus.REOPENED, reopened.status());
+        assertEquals(1, complaint.getReopenCount());
+    }
+
+    @Test
+    void rejectsResolveBeforeWorkStarts() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User supervisor = mock(User.class);
+        when(supervisor.getId()).thenReturn(2L);
+        Complaint complaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, new User("Student", "student@example.test", "hash", Role.USER),
+                Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        complaint.setTrackingId("CMP-2026-000002");
+        complaint.setAssignedSupervisor(supervisor);
+        complaint.setStatus(ComplaintStatus.ASSIGNED);
+        when(complaintRepository.findByTrackingId("CMP-2026-000002")).thenReturn(Optional.of(complaint));
+
+        assertThrows(AppException.class, () -> complaintService.resolve(
+                "CMP-2026-000002", null, new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR)));
+    }
+
+    @Test
+    void supervisorQueueIsScopedToCurrentSupervisorAndPaged() {
+        when(complaintRepository.findSupervisorQueue(
+                eq(7L), anyCollection(), eq(null), eq(null), anyBoolean(), anyBoolean(), anyBoolean(),
+                any(Instant.class), any(Instant.class), any(PageRequest.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
+
+        PageResponse<com.campusResolve.dto.ComplaintResponse> page = complaintService.supervisorAssigned(
+                new AuthUser(7L, "supervisor@example.test", Role.SUPERVISOR),
+                null, null, false, false, false, 0, 10);
+
+        assertEquals(0, page.totalElements());
+        assertEquals(10, page.size());
+        verify(complaintRepository).findSupervisorQueue(
+                eq(7L), anyCollection(), eq(null), eq(null), anyBoolean(), anyBoolean(), anyBoolean(),
+                any(Instant.class), any(Instant.class), any(PageRequest.class));
+    }
+
+    @Test
+    void nonSupervisorCannotReadSupervisorQueue() {
+        assertThrows(AppException.class, () -> complaintService.supervisorAssigned(
+                new AuthUser(7L, "student@example.test", Role.USER),
+                null, null, false, false, false, 0, 20));
+        verifyNoInteractions(complaintRepository);
+    }
+
+    @Test
+    void nonAdminCannotChangeComplaintPriority() {
+        assertThrows(AppException.class, () -> complaintService.adminChangePriority(
+                "CMP-2026-000003", Priority.CRITICAL,
+                new AuthUser(1L, "student@example.test", Role.USER)));
+        verifyNoInteractions(complaintRepository);
+    }
+
+    private Department department() {
+        Department department = mock(Department.class);
+        when(department.getId()).thenReturn(10L);
+        when(department.getName()).thenReturn("General");
+        when(department.isRestricted()).thenReturn(false);
+        return department;
+    }
+}
