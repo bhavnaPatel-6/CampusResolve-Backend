@@ -12,13 +12,18 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Base64;
+import java.util.LinkedHashSet;
+import java.util.ArrayList;
 
 @Service
 public class SuperAdminService {
 
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
     private final CategoryRepository categoryRepository;
@@ -63,6 +68,31 @@ public class SuperAdminService {
         user.setDepartment(department);
         user.setCampus(campus);
         return UserResponse.from(userRepository.save(user));
+    }
+
+    @Transactional
+    public BulkStudentImportResponse importStudentEmails(BulkStudentImportRequest request) {
+        Location campus = request.campusId() == null ? null : activeCampus(request.campusId());
+        LinkedHashSet<String> uniqueEmails = new LinkedHashSet<>();
+        request.emails().stream()
+                .map(email -> email.trim().toLowerCase(Locale.ROOT))
+                .forEach(uniqueEmails::add);
+
+        List<User> newUsers = new ArrayList<>();
+        int alreadyRegistered = request.emails().size() - uniqueEmails.size();
+        for (String email : uniqueEmails) {
+            if (userRepository.existsByEmail(email)) {
+                alreadyRegistered++;
+                continue;
+            }
+            String name = displayNameFromEmail(email);
+            User user = new User(name, email, passwordEncoder.encode(randomInitialPassword()), Role.USER);
+            user.setCampus(campus);
+            user.setEmailVerified(false);
+            newUsers.add(user);
+        }
+        userRepository.saveAll(newUsers);
+        return new BulkStudentImportResponse(newUsers.size(), alreadyRegistered);
     }
 
     @Transactional
@@ -261,5 +291,21 @@ public class SuperAdminService {
             throw AppException.badRequest("INVALID_CAMPUS", "The selected location is not a campus");
         }
         return campus;
+    }
+
+    private String randomInitialPassword() {
+        byte[] random = new byte[32];
+        SECURE_RANDOM.nextBytes(random);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+    }
+
+    private String displayNameFromEmail(String email) {
+        String localPart = email.substring(0, email.indexOf('@'))
+                .replaceAll("[._+-]+", " ")
+                .trim();
+        if (localPart.isBlank()) {
+            return "Student";
+        }
+        return localPart.length() <= 120 ? localPart : localPart.substring(0, 120);
     }
 }

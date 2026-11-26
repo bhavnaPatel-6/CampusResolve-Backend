@@ -119,6 +119,38 @@ class CampusResolveApplicationTests {
 	}
 
 	@Test
+	void superAdminCanImportStudentEmailsAndPasswordSetupRequestIsPublic() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		String email = "bulk-" + suffix + "@example.test";
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(post("/api/v1/super-admin/users/import")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"emails\":[\"" + email + "\"]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.importedCount").value(1))
+				.andExpect(jsonPath("$.data.alreadyRegisteredCount").value(0));
+
+		User importedUser = userRepository.findByEmail(email).orElseThrow();
+		org.junit.jupiter.api.Assertions.assertEquals(Role.USER, importedUser.getRole());
+		assertFalse(importedUser.isEmailVerified());
+
+		mockMvc.perform(post("/api/v1/auth/password-setup/request-otp")
+						.contentType(APPLICATION_JSON)
+						.content("{\"email\":\"missing-" + suffix + "@example.test\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.message").value(
+						"If this email is eligible, a password setup code will be sent."));
+
+		mockMvc.perform(post("/api/v1/super-admin/users/import")
+						.header("Authorization", "Bearer " + login("student@campus.test", "accessToken"))
+						.contentType(APPLICATION_JSON)
+						.content("{\"emails\":[\"another-" + suffix + "@example.test\"]}"))
+				.andExpect(status().isForbidden());
+	}
+
+	@Test
 	void supervisorApiRejectsUserRole() throws Exception {
 		String userToken = login("student@campus.test", "accessToken");
 		mockMvc.perform(get("/api/v1/supervisor/workload")

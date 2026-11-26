@@ -33,6 +33,13 @@ public class SuperAdminController {
         return ApiResponse.ok(superAdminService.createUser(request), "User created");
     }
 
+    @PostMapping("/users/import")
+    public ApiResponse<BulkStudentImportResponse> importStudentEmails(
+            @Valid @RequestBody BulkStudentImportRequest request) {
+        return ApiResponse.ok(superAdminService.importStudentEmails(request),
+                "Student email import completed");
+    }
+
     @PutMapping("/users/{userId}/role")
     public ApiResponse<UserResponse> updateUserRole(@PathVariable Long userId,
                                                     @Valid @RequestBody RoleUpdateRequest request,
