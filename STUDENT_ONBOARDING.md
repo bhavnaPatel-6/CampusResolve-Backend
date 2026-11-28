@@ -1,0 +1,73 @@
+# Student account onboarding
+
+## First production Super Admin
+
+The production demo-user seeder stays disabled. To create the first real
+Super Admin, set `BOOTSTRAP_SUPER_ADMIN_EMAIL` and
+`BOOTSTRAP_SUPER_ADMIN_PASSWORD` in Render before redeploying. The password
+must be 12-72 characters. On startup, the app creates this account only when
+there is no active Super Admin; it never changes an existing account. If the
+configured email already belongs to another account, startup fails rather
+than elevating that account. After creation, sign in through
+`POST /api/v1/auth/login`. The bootstrap variables can then be removed from
+Render.
+
+Production already receives the default department, category, location, SLA,
+and escalation data from the existing seeders when their tables are empty.
+
+## Creating the other roles
+
+After logging in as Super Admin, use `POST /api/v1/super-admin/users` to add
+staff accounts. Example supervisor:
+
+```json
+{
+  "name": "Supervisor Name",
+  "email": "supervisor@example.edu",
+  "password": "a-unique-password-at-least-12",
+  "role": "SUPERVISOR",
+  "departmentId": 1
+}
+```
+
+For an admin, use `"role": "ADMIN"` and provide a valid `departmentId`.
+To create another Super Admin, use `"role": "SUPER_ADMIN"`. Passwords must be
+at least 12 characters. Use a separate password for each staff account.
+
+The production demo-user seeder is disabled. A Super Admin imports student
+emails using `POST /api/v1/super-admin/users/import`:
+
+```json
+{
+  "emails": ["student@example.edu"],
+  "campusId": 1
+}
+```
+
+`campusId` is optional. Configure `STUDENT_INITIAL_PASSWORD` in Render before
+importing students. It must be 12-72 characters. Every newly imported student
+uses this shared password; the server stores only its BCrypt hash. The password
+is not returned by the import API, so the Super Admin must securely share it
+with students outside the application. Do not commit the value or send it in
+chat.
+
+After login, a student can change their password using the authenticated
+endpoint `POST /api/v1/auth/change-password`:
+
+```json
+{
+  "currentPassword": "the-shared-initial-password",
+  "newPassword": "a-private-password-at-least-12-characters"
+}
+```
+
+Existing verified accounts are not overwritten by another import. Previously
+unverified student accounts are initialized with the configured shared
+password, so accounts created by the removed email-OTP flow can continue to
+log in. Password changes revoke refresh tokens; existing access tokens remain
+valid until they expire.
+
+The shared initial password increases the risk of account takeover until each
+student changes it. Changing `STUDENT_INITIAL_PASSWORD` only affects future
+imports; it does not change passwords already stored for existing accounts.
+Avoid reusing it as an administrator password.

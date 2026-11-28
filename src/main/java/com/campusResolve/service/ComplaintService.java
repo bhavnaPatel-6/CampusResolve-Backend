@@ -12,6 +12,7 @@ import com.campusResolve.dto.SharedComplaintResponse;
 import com.campusResolve.entity.*;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.ComplaintReviewDecision;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
 import com.campusResolve.repository.*;
@@ -211,13 +212,13 @@ public class ComplaintService {
 
     @Transactional
     public ComplaintResponse forward(String trackingId, Long assigneeId, String note, AuthUser auth) {
-        Complaint complaint = complaintRepository.findByTrackingId(trackingId)
+        Complaint complaint = complaintRepository.findByTrackingIdForUpdate(trackingId)
                 .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
         requireStaffAccess(complaint, auth);
 
-        if (complaint.getStatus() == ComplaintStatus.CLOSED
-                || complaint.getStatus() == ComplaintStatus.CANCELLED) {
-            throw AppException.conflict("COMPLAINT_NOT_OPEN", "A closed or cancelled complaint cannot be forwarded");
+        if (!OPEN_STATUSES.contains(complaint.getStatus())) {
+            throw AppException.conflict("COMPLAINT_NOT_OPEN",
+                    "Only an open complaint can be forwarded");
         }
 
         User target = userRepository.findById(assigneeId)
@@ -235,6 +236,106 @@ public class ComplaintService {
         historyRepository.save(new ComplaintStatusHistory(
                 complaint, oldStatus, complaint.getStatus(), userFor(auth),
                 "Complaint forwarded to " + target.getRole() + " " + target.getId() + details));
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional
+    public ComplaintResponse reject(String trackingId, String reason, boolean suspectedMisuse, AuthUser auth) {
+        Complaint complaint = complaintRepository.findByTrackingIdForUpdate(trackingId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        requireStaffAccess(complaint, auth);
+        if (!OPEN_STATUSES.contains(complaint.getStatus())) {
+            throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                    "Only an open complaint can be rejected or sent for admin review");
+        }
+
+        ComplaintStatus oldStatus = complaint.getStatus();
+        ComplaintStatus nextStatus = suspectedMisuse
+                ? ComplaintStatus.ADMIN_REVIEW
+                : ComplaintStatus.REJECTED;
+        complaint.setStatus(nextStatus);
+        complaint.resetRejectionAppealUsed();
+        String note = suspectedMisuse
+                ? "Sent for admin review due to suspected intentional misuse: " + reason.trim()
+                : "Complaint rejected: " + reason.trim();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, oldStatus, nextStatus, userFor(auth), note));
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional
+    public ComplaintResponse appealRejection(String trackingId, String reason, AuthUser auth) {
+        if (auth.role() != Role.USER) {
+            throw AppException.forbidden("USER_REQUIRED", "Only the complainant can appeal a rejection");
+        }
+        Complaint complaint = complaintRepository.findByTrackingIdForUpdate(trackingId)
+                .filter(c -> c.getSubmittedBy().getId().equals(auth.id()))
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (complaint.getStatus() != ComplaintStatus.REJECTED) {
+            throw AppException.conflict("COMPLAINT_NOT_REJECTED",
+                    "Only a rejected complaint can be appealed");
+        }
+        if (complaint.isRejectionAppealUsed()) {
+            throw AppException.conflict("APPEAL_ALREADY_SUBMITTED",
+                    "A review appeal has already been submitted for this rejection");
+        }
+
+        complaint.markRejectionAppealUsed();
+        complaint.setStatus(ComplaintStatus.APPEAL_PENDING);
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, ComplaintStatus.REJECTED, ComplaintStatus.APPEAL_PENDING,
+                userFor(auth), "Complainant requested a review: " + reason.trim()));
+        return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> adminReviewQueue(AuthUser auth, int page, int size) {
+        requireAdmin(auth);
+        Page<Complaint> complaints = complaintRepository.findAdminReviewQueue(
+                List.of(ComplaintStatus.ADMIN_REVIEW, ComplaintStatus.APPEAL_PENDING),
+                adminDepartmentId(auth), auth.role() == Role.SUPER_ADMIN, pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional
+    public ComplaintResponse decideReview(String trackingId, ComplaintReviewDecision decision,
+                                          String reason, AuthUser auth) {
+        requireAdmin(auth);
+        if (decision == null) {
+            throw AppException.badRequest("INVALID_REVIEW_DECISION", "A review decision is required");
+        }
+        Complaint complaint = complaintRepository.findByTrackingIdForUpdate(trackingId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        if (auth.role() != Role.SUPER_ADMIN && !adminCanView(complaint, auth.id())) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+        if (complaint.getStatus() != ComplaintStatus.ADMIN_REVIEW
+                && complaint.getStatus() != ComplaintStatus.APPEAL_PENDING) {
+            throw AppException.conflict("COMPLAINT_NOT_PENDING_REVIEW",
+                    "This complaint is not waiting for an admin review");
+        }
+
+        ComplaintStatus oldStatus = complaint.getStatus();
+        if (decision == ComplaintReviewDecision.UPHOLD_REJECTION) {
+            complaint.setStatus(ComplaintStatus.REJECTED);
+            historyRepository.save(new ComplaintStatusHistory(
+                    complaint, oldStatus, ComplaintStatus.REJECTED, userFor(auth),
+                    "Administrator upheld the rejection after review: " + reason.trim()));
+            return ComplaintResponse.from(complaint);
+        }
+
+        User supervisor = leastLoadedSupervisor(complaint.getDepartment());
+        complaint.setStatus(ComplaintStatus.REOPENED);
+        complaint.setResolvedAt(null);
+        complaint.setClosedAt(null);
+        complaint.incrementReopenCount();
+        complaint.setAssignedSupervisor(supervisor);
+        String assignment = supervisor == null
+                ? "No eligible supervisor was available for assignment"
+                : "Assigned to supervisor " + supervisor.getId();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, oldStatus, ComplaintStatus.REOPENED, userFor(auth),
+                "Administrator returned complaint to work: " + reason.trim() + "; " + assignment));
         return ComplaintResponse.from(complaint);
     }
 
@@ -555,7 +656,9 @@ public class ComplaintService {
                 .min(Comparator
                         .comparingLong((User user) -> complaintRepository.countByAssignedSupervisorIdAndStatusNotIn(
                                 user.getId(), List.of(ComplaintStatus.RESOLVED,
-                                        ComplaintStatus.CLOSED, ComplaintStatus.CANCELLED)))
+                                                ComplaintStatus.CLOSED, ComplaintStatus.CANCELLED,
+                                                ComplaintStatus.REJECTED, ComplaintStatus.ADMIN_REVIEW,
+                                                ComplaintStatus.APPEAL_PENDING)))
                         .thenComparingLong(user -> user.getId()))
                 .orElse(null);
     }

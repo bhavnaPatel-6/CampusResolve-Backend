@@ -88,6 +88,8 @@ public class Complaint {
     private boolean resolutionWarned90;
     private boolean priorityEscalated;
     private int reopenCount;
+    @Column(name = "rejection_appeal_used", nullable = false, columnDefinition = "boolean default false")
+    private boolean rejectionAppealUsed;
 
     @Version
     private Long version;
@@ -147,6 +149,7 @@ public class Complaint {
     public boolean isResolutionWarned90() { return resolutionWarned90; }
     public boolean isPriorityEscalated() { return priorityEscalated; }
     public int getReopenCount() { return reopenCount; }
+    public boolean isRejectionAppealUsed() { return rejectionAppealUsed; }
     public Instant getCreatedAt() { return createdAt; }
 
     public void setTrackingId(String trackingId) { this.trackingId = trackingId; }
@@ -159,6 +162,8 @@ public class Complaint {
     public void setResolvedAt(Instant resolvedAt) { this.resolvedAt = resolvedAt; }
     public void setClosedAt(Instant closedAt) { this.closedAt = closedAt; }
     public void incrementReopenCount() { this.reopenCount++; }
+    public void markRejectionAppealUsed() { this.rejectionAppealUsed = true; }
+    public void resetRejectionAppealUsed() { this.rejectionAppealUsed = false; }
     public void setPriority(Priority priority) { this.priority = priority; }
     public void markResponseBreached() { this.responseBreached = true; }
     public void markResolutionBreached() { this.resolutionBreached = true; }

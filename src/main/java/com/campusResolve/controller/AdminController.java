@@ -3,6 +3,7 @@ package com.campusResolve.controller;
 import com.campusResolve.common.ApiResponse;
 import com.campusResolve.dto.AdminDashboardResponse;
 import com.campusResolve.dto.ComplaintResponse;
+import com.campusResolve.dto.ComplaintReviewRequest;
 import com.campusResolve.dto.ForwardComplaintRequest;
 import com.campusResolve.dto.TimelineEntryResponse;
 import com.campusResolve.dto.UserResponse;
@@ -50,6 +51,22 @@ public class AdminController {
             @RequestParam(required = false) Priority priority,
             @AuthenticationPrincipal AuthUser auth) {
         return ApiResponse.ok(complaintService.unassigned(auth, status, priority, page, size));
+    }
+
+    @GetMapping("/complaints/reviews")
+    public ApiResponse<PageResponse<ComplaintResponse>> reviewQueue(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.adminReviewQueue(auth, page, size));
+    }
+
+    @PostMapping("/complaints/{trackingId}/review")
+    public ApiResponse<ComplaintResponse> review(@PathVariable String trackingId,
+                                                 @Valid @RequestBody ComplaintReviewRequest request,
+                                                 @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.decideReview(
+                trackingId, request.decision(), request.reason(), auth), "Complaint review completed");
     }
 
     @GetMapping("/complaints/assigned/{userId}")

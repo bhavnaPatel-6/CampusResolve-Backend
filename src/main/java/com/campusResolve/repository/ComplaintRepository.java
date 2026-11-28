@@ -70,7 +70,11 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
               and c.submittedBy.campus.id = :campusId
               and c.department.restricted = false
               and c.category.restricted = false
-              and c.status <> com.campusResolve.enums.ComplaintStatus.CANCELLED
+              and c.status not in (
+                  com.campusResolve.enums.ComplaintStatus.CANCELLED,
+                  com.campusResolve.enums.ComplaintStatus.REJECTED,
+                  com.campusResolve.enums.ComplaintStatus.ADMIN_REVIEW,
+                  com.campusResolve.enums.ComplaintStatus.APPEAL_PENDING)
               and (:status is null or c.status = :status)
               and (:priority is null or c.priority = :priority)
             order by c.createdAt desc
@@ -137,6 +141,19 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
                                       @Param("departmentId") Long departmentId,
                                       @Param("superAdmin") boolean superAdmin,
                                       Pageable pageable);
+
+    @Query("""
+            select c from Complaint c
+            where c.status in :reviewStatuses
+              and (:superAdmin = true or
+                   (:departmentId is null and c.department.restricted = false) or
+                   (:departmentId is not null and c.department.id = :departmentId))
+            order by c.updatedAt desc, c.createdAt desc
+            """)
+    Page<Complaint> findAdminReviewQueue(@Param("reviewStatuses") Collection<ComplaintStatus> reviewStatuses,
+                                         @Param("departmentId") Long departmentId,
+                                         @Param("superAdmin") boolean superAdmin,
+                                         Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Complaint c where c.id = :complaintId")

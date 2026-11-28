@@ -7,6 +7,7 @@ import com.campusResolve.entity.Department;
 import com.campusResolve.entity.Location;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.LocationType;
+import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
 import com.campusResolve.repository.CategoryRepository;
@@ -23,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -40,6 +42,7 @@ import java.util.UUID;
 		"spring.datasource.password=",
 		"spring.jpa.database-platform=org.hibernate.dialect.H2Dialect",
 		"spring.jpa.hibernate.ddl-auto=create-drop",
+		"app.student-initial-password=TestStudentPassword@123",
 		"app.jwt.secret=test-only-jwt-secret-with-at-least-32-characters"
 })
 @AutoConfigureMockMvc
@@ -119,7 +122,7 @@ class CampusResolveApplicationTests {
 	}
 
 	@Test
-	void superAdminCanImportStudentEmailsAndPasswordSetupRequestIsPublic() throws Exception {
+	void superAdminCanImportStudentsAndStudentsCanChangePassword() throws Exception {
 		String suffix = UUID.randomUUID().toString().substring(0, 8);
 		String email = "bulk-" + suffix + "@example.test";
 		String superAdminToken = login("superadmin@campus.test", "accessToken");
@@ -134,20 +137,53 @@ class CampusResolveApplicationTests {
 
 		User importedUser = userRepository.findByEmail(email).orElseThrow();
 		org.junit.jupiter.api.Assertions.assertEquals(Role.USER, importedUser.getRole());
-		assertFalse(importedUser.isEmailVerified());
+		org.junit.jupiter.api.Assertions.assertTrue(importedUser.isEmailVerified());
 
-		mockMvc.perform(post("/api/v1/auth/password-setup/request-otp")
+		String studentToken = login(email, "TestStudentPassword@123", "accessToken");
+		mockMvc.perform(post("/api/v1/auth/change-password")
+						.header("Authorization", "Bearer " + studentToken)
 						.contentType(APPLICATION_JSON)
-						.content("{\"email\":\"missing-" + suffix + "@example.test\"}"))
+						.content("{\"currentPassword\":\"TestStudentPassword@123\","
+								+ "\"newPassword\":\"NewStudentPassword@123\"}"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.message").value(
-						"If this email is eligible, a password setup code will be sent."));
+				.andExpect(jsonPath("$.message").value("Password changed successfully"));
+		login(email, "NewStudentPassword@123", "accessToken");
+		mockMvc.perform(post("/api/v1/super-admin/users/import")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"emails\":[\"" + email + "\"]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.importedCount").value(0))
+				.andExpect(jsonPath("$.data.alreadyRegisteredCount").value(1));
+		mockMvc.perform(post("/api/v1/auth/login")
+						.contentType(APPLICATION_JSON)
+						.content("{\"email\":\"" + email + "\","
+								+ "\"password\":\"TestStudentPassword@123\"}"))
+				.andExpect(status().isUnauthorized());
 
 		mockMvc.perform(post("/api/v1/super-admin/users/import")
 						.header("Authorization", "Bearer " + login("student@campus.test", "accessToken"))
 						.contentType(APPLICATION_JSON)
 						.content("{\"emails\":[\"another-" + suffix + "@example.test\"]}"))
 				.andExpect(status().isForbidden());
+	}
+
+	@Test
+	void importingPreviouslyUnverifiedStudentSetsConfiguredSharedPassword() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		String email = "pending-" + suffix + "@example.test";
+		userRepository.save(new User("Pending Student", email, "old-random-hash", Role.USER));
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(post("/api/v1/super-admin/users/import")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"emails\":[\"" + email + "\"]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.importedCount").value(1))
+				.andExpect(jsonPath("$.data.alreadyRegisteredCount").value(0));
+
+		login(email, "TestStudentPassword@123", "accessToken");
 	}
 
 	@Test
@@ -221,10 +257,102 @@ class CampusResolveApplicationTests {
 				.andExpect(jsonPath("$.data.upvoted").value(false));
 	}
 
+	@Test
+	void suspectedMisuseRequiresAdminReviewAndReturnsToWorkWithTimeline() throws Exception {
+		Complaint complaint = assignedTestComplaint("review");
+		String supervisorToken = login("supervisor@campus.test", "accessToken");
+		String ownerToken = login("student@campus.test", "accessToken");
+		String adminToken = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/reject")
+						.header("Authorization", "Bearer " + supervisorToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"reason\":\"  \",\"suspectedMisuse\":false}"))
+				.andExpect(status().isBadRequest());
+
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/reject")
+						.header("Authorization", "Bearer " + supervisorToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"reason\":\"Possible deliberate misuse\",\"suspectedMisuse\":true}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status").value("ADMIN_REVIEW"));
+
+		mockMvc.perform(get("/api/v1/complaints/" + complaint.getTrackingId() + "/timeline")
+						.header("Authorization", "Bearer " + ownerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[0].toStatus").value("ADMIN_REVIEW"))
+				.andExpect(jsonPath("$.data[0].changedBy").value("Test Supervisor"))
+				.andExpect(jsonPath("$.data[0].note").value(
+						org.hamcrest.Matchers.containsString("Possible deliberate misuse")));
+
+		mockMvc.perform(get("/api/v1/admin/complaints/reviews")
+						.header("Authorization", "Bearer " + adminToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(complaint.getTrackingId())));
+
+		mockMvc.perform(post("/api/v1/admin/complaints/" + complaint.getTrackingId() + "/review")
+						.header("Authorization", "Bearer " + adminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"decision\":\"REOPEN_FOR_WORK\",\"reason\":\"Review found it needs investigation\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status").value("REOPENED"));
+	}
+
+	@Test
+	void rejectedComplaintCanBeAppealedAndAdminCanUpholdRejection() throws Exception {
+		Complaint complaint = assignedTestComplaint("appeal");
+		String supervisorToken = login("supervisor@campus.test", "accessToken");
+		String ownerToken = login("student@campus.test", "accessToken");
+		String adminToken = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/reject")
+						.header("Authorization", "Bearer " + supervisorToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"reason\":\"Verified duplicate\",\"suspectedMisuse\":false}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status").value("REJECTED"));
+
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/appeal")
+						.header("Authorization", "Bearer " + ownerToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"reason\":\"This is not a duplicate; the location differs\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status").value("APPEAL_PENDING"));
+
+		mockMvc.perform(post("/api/v1/admin/complaints/" + complaint.getTrackingId() + "/review")
+						.header("Authorization", "Bearer " + adminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"decision\":\"UPHOLD_REJECTION\",\"reason\":\"Duplicate confirmed\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status").value("REJECTED"));
+	}
+
+	private Complaint assignedTestComplaint(String prefix) {
+		String suffix = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+		Department department = departmentRepository.save(new Department(
+				"Review Department " + suffix, "R" + suffix, false));
+		Category category = categoryRepository.save(new Category(
+				"Review Category " + suffix, department, Priority.MEDIUM, false, false));
+		User owner = userRepository.findByEmail("student@campus.test").orElseThrow();
+		User supervisor = userRepository.findByEmail("supervisor@campus.test").orElseThrow();
+		Instant now = Instant.now();
+		Complaint complaint = new Complaint("Review complaint " + suffix, "Test complaint",
+				category, department, null, Priority.MEDIUM, owner,
+				now.plusSeconds(3600), now.plusSeconds(86400));
+		complaint.setTrackingId("CMP-" + prefix.toUpperCase() + "-" + suffix);
+		complaint.setAssignedSupervisor(supervisor);
+		complaint.setStatus(ComplaintStatus.ASSIGNED);
+		return complaintRepository.save(complaint);
+	}
+
 	private String login(String email, String tokenField) throws Exception {
+		return login(email, "Password@123", tokenField);
+	}
+
+	private String login(String email, String password, String tokenField) throws Exception {
 		String response = mockMvc.perform(post("/api/v1/auth/login")
 						.contentType(APPLICATION_JSON)
-						.content("{\"email\":\"" + email + "\",\"password\":\"Password@123\"}"))
+						.content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
 				.andExpect(status().isOk())
 				.andReturn()
 				.getResponse()

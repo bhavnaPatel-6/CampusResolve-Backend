@@ -2,6 +2,7 @@ package com.campusResolve.service;
 
 import com.campusResolve.common.AppException;
 import com.campusResolve.dto.AuthResponse;
+import com.campusResolve.dto.ChangePasswordRequest;
 import com.campusResolve.dto.LoginRequest;
 import com.campusResolve.dto.RefreshRequest;
 import com.campusResolve.dto.UserResponse;
@@ -71,6 +72,21 @@ public class AuthService {
         }
         current.revoke(now);
         return createAuthResponse(user, now);
+    }
+
+    @Transactional
+    public void changePassword(Long userId, ChangePasswordRequest request) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "User was not found"));
+        if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw AppException.invalidCredentials();
+        }
+        if (passwordEncoder.matches(request.newPassword(), user.getPasswordHash())) {
+            throw AppException.badRequest("PASSWORD_UNCHANGED",
+                    "The new password must be different from the current password");
+        }
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        refreshTokenRepository.revokeAllForUser(userId, Instant.now());
     }
 
     public UserResponse me(Long userId) {

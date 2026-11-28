@@ -2,6 +2,7 @@ package com.campusResolve.controller;
 
 import com.campusResolve.common.ApiResponse;
 import com.campusResolve.dto.CancelRequest;
+import com.campusResolve.dto.AppealComplaintRequest;
 import com.campusResolve.dto.ComplaintResponse;
 import com.campusResolve.dto.ComplaintUpvoteResponse;
 import com.campusResolve.dto.CreateComplaintRequest;
@@ -9,6 +10,7 @@ import com.campusResolve.dto.DuplicateCheckRequest;
 import com.campusResolve.dto.DuplicateComplaintResponse;
 import com.campusResolve.dto.ForwardComplaintRequest;
 import com.campusResolve.dto.ReopenRequest;
+import com.campusResolve.dto.RejectComplaintRequest;
 import com.campusResolve.dto.TimelineEntryResponse;
 import com.campusResolve.dto.WorkflowActionRequest;
 import com.campusResolve.dto.PageResponse;
@@ -161,5 +163,23 @@ public class ComplaintController {
                                                  @Valid @RequestBody ReopenRequest request,
                                                  @AuthenticationPrincipal AuthUser auth) {
         return ApiResponse.ok(complaintService.reopen(trackingId, request.reason(), auth));
+    }
+
+    @PostMapping("/{trackingId}/reject")
+    @PreAuthorize("hasAnyRole('SUPERVISOR','ADMIN','SUPER_ADMIN')")
+    public ApiResponse<ComplaintResponse> reject(@PathVariable String trackingId,
+                                                 @Valid @RequestBody RejectComplaintRequest request,
+                                                 @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.reject(
+                trackingId, request.reason(), request.suspectedMisuse(), auth));
+    }
+
+    @PostMapping("/{trackingId}/appeal")
+    @PreAuthorize("hasRole('USER')")
+    public ApiResponse<ComplaintResponse> appeal(@PathVariable String trackingId,
+                                                 @Valid @RequestBody AppealComplaintRequest request,
+                                                 @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.appealRejection(trackingId, request.reason(), auth),
+                "Complaint appeal submitted");
     }
 }

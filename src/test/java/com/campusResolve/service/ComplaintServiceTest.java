@@ -9,6 +9,7 @@ import com.campusResolve.entity.Department;
 import com.campusResolve.entity.SlaRule;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.AccountStatus;
+import com.campusResolve.enums.ComplaintReviewDecision;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
@@ -47,12 +48,13 @@ class ComplaintServiceTest {
     private UserRepository userRepository;
     private CategoryRepository categoryRepository;
     private SlaRuleRepository slaRuleRepository;
+    private ComplaintStatusHistoryRepository historyRepository;
     private ComplaintService complaintService;
 
     @BeforeEach
     void setUp() {
         complaintRepository = mock(ComplaintRepository.class);
-        ComplaintStatusHistoryRepository historyRepository = mock(ComplaintStatusHistoryRepository.class);
+        historyRepository = mock(ComplaintStatusHistoryRepository.class);
         categoryRepository = mock(CategoryRepository.class);
         LocationRepository locationRepository = mock(LocationRepository.class);
         userRepository = mock(UserRepository.class);
@@ -155,6 +157,63 @@ class ComplaintServiceTest {
 
         assertThrows(AppException.class, () -> complaintService.resolve(
                 "CMP-2026-000002", null, new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR)));
+    }
+
+    @Test
+    void suspectedMisuseIsSentToAdminReviewAndRecordedInHistory() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = mock(User.class);
+        when(owner.getId()).thenReturn(1L);
+        User supervisor = mock(User.class);
+        when(supervisor.getId()).thenReturn(2L);
+        when(supervisor.getName()).thenReturn("Supervisor");
+        Complaint complaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        complaint.setTrackingId("CMP-REVIEW-000001");
+        complaint.setAssignedSupervisor(supervisor);
+        complaint.setStatus(ComplaintStatus.ASSIGNED);
+        when(complaintRepository.findByTrackingIdForUpdate("CMP-REVIEW-000001"))
+                .thenReturn(Optional.of(complaint));
+        when(userRepository.findById(2L)).thenReturn(Optional.of(supervisor));
+
+        var result = complaintService.reject("CMP-REVIEW-000001", "Possible deliberate misuse", true,
+                new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR));
+
+        assertEquals(ComplaintStatus.ADMIN_REVIEW, result.status());
+        verify(historyRepository).save(any(com.campusResolve.entity.ComplaintStatusHistory.class));
+    }
+
+    @Test
+    void complainantCanAppealARejectionAndAdminCanReopenIt() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = mock(User.class);
+        when(owner.getId()).thenReturn(1L);
+        User superAdmin = mock(User.class);
+        when(superAdmin.getId()).thenReturn(3L);
+        Complaint complaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        complaint.setTrackingId("CMP-REVIEW-000002");
+        complaint.setStatus(ComplaintStatus.REJECTED);
+        when(complaintRepository.findByTrackingIdForUpdate("CMP-REVIEW-000002"))
+                .thenReturn(Optional.of(complaint));
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(userRepository.findById(3L)).thenReturn(Optional.of(superAdmin));
+        when(userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE))
+                .thenReturn(List.of());
+
+        var appealed = complaintService.appealRejection("CMP-REVIEW-000002", "Please reconsider",
+                new AuthUser(1L, "student@example.test", Role.USER));
+        var reopened = complaintService.decideReview("CMP-REVIEW-000002",
+                ComplaintReviewDecision.REOPEN_FOR_WORK, "Evidence supports further handling",
+                new AuthUser(3L, "admin@example.test", Role.SUPER_ADMIN));
+
+        assertEquals(ComplaintStatus.APPEAL_PENDING, appealed.status());
+        assertEquals(ComplaintStatus.REOPENED, reopened.status());
+        assertEquals(1, complaint.getReopenCount());
+        verify(historyRepository, org.mockito.Mockito.times(2))
+                .save(any(com.campusResolve.entity.ComplaintStatusHistory.class));
     }
 
     @Test

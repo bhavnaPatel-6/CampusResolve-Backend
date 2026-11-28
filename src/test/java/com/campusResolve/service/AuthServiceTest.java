@@ -2,6 +2,7 @@ package com.campusResolve.service;
 
 import com.campusResolve.common.AppException;
 import com.campusResolve.dto.LoginRequest;
+import com.campusResolve.dto.ChangePasswordRequest;
 import com.campusResolve.dto.RefreshRequest;
 import com.campusResolve.entity.RefreshToken;
 import com.campusResolve.entity.User;
@@ -79,5 +80,30 @@ class AuthServiceTest {
 
         assertThrows(AppException.class, () -> authService.refresh(
                 new RefreshRequest("expired-refresh-token")));
+    }
+
+    @Test
+    void changePasswordRequiresCurrentPasswordAndRevokesRefreshTokens() {
+        User user = new User("Student", "student@example.test", "old-hash", Role.USER);
+        when(userRepository.findById(11L)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("current-password", "old-hash")).thenReturn(true);
+        when(passwordEncoder.matches("new-password", "old-hash")).thenReturn(false);
+        when(passwordEncoder.encode("new-password")).thenReturn("new-hash");
+
+        authService.changePassword(11L, new ChangePasswordRequest("current-password", "new-password"));
+
+        org.junit.jupiter.api.Assertions.assertEquals("new-hash", user.getPasswordHash());
+        verify(refreshTokenRepository).revokeAllForUser(org.mockito.ArgumentMatchers.eq(11L),
+                any(Instant.class));
+    }
+
+    @Test
+    void changePasswordRejectsAnIncorrectCurrentPassword() {
+        User user = new User("Student", "student@example.test", "old-hash", Role.USER);
+        when(userRepository.findById(11L)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("wrong-password", "old-hash")).thenReturn(false);
+
+        assertThrows(AppException.class, () -> authService.changePassword(
+                11L, new ChangePasswordRequest("wrong-password", "new-password")));
     }
 }

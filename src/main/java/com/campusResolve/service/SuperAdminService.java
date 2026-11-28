@@ -8,22 +8,20 @@ import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
 import com.campusResolve.repository.*;
 import com.campusResolve.security.AuthUser;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.ArrayList;
 
 @Service
 public class SuperAdminService {
 
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
     private final CategoryRepository categoryRepository;
@@ -31,11 +29,13 @@ public class SuperAdminService {
     private final SlaRuleRepository slaRuleRepository;
     private final EscalationRuleRepository escalationRuleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final String studentInitialPassword;
 
     public SuperAdminService(UserRepository userRepository, DepartmentRepository departmentRepository,
                              CategoryRepository categoryRepository, LocationRepository locationRepository,
                              SlaRuleRepository slaRuleRepository, EscalationRuleRepository escalationRuleRepository,
-                             PasswordEncoder passwordEncoder) {
+                             PasswordEncoder passwordEncoder,
+                             @Value("${app.student-initial-password:}") String studentInitialPassword) {
         this.userRepository = userRepository;
         this.departmentRepository = departmentRepository;
         this.categoryRepository = categoryRepository;
@@ -43,6 +43,7 @@ public class SuperAdminService {
         this.slaRuleRepository = slaRuleRepository;
         this.escalationRuleRepository = escalationRuleRepository;
         this.passwordEncoder = passwordEncoder;
+        this.studentInitialPassword = studentInitialPassword;
     }
 
     @Transactional(readOnly = true)
@@ -78,21 +79,45 @@ public class SuperAdminService {
                 .map(email -> email.trim().toLowerCase(Locale.ROOT))
                 .forEach(uniqueEmails::add);
 
-        List<User> newUsers = new ArrayList<>();
+        List<String> emailsToCreate = new ArrayList<>();
+        List<User> pendingStudents = new ArrayList<>();
         int alreadyRegistered = request.emails().size() - uniqueEmails.size();
         for (String email : uniqueEmails) {
-            if (userRepository.existsByEmail(email)) {
+            User existing = userRepository.findByEmail(email).orElse(null);
+            if (existing == null) {
+                emailsToCreate.add(email);
+            } else if (existing.getRole() == Role.USER && !existing.isEmailVerified()) {
+                pendingStudents.add(existing);
+            } else {
                 alreadyRegistered++;
-                continue;
             }
-            String name = displayNameFromEmail(email);
-            User user = new User(name, email, passwordEncoder.encode(randomInitialPassword()), Role.USER);
+        }
+
+        if ((!emailsToCreate.isEmpty() || !pendingStudents.isEmpty())
+                && (studentInitialPassword == null || studentInitialPassword.length() < 12
+                || studentInitialPassword.length() > 72)) {
+            throw new IllegalStateException(
+                    "STUDENT_INITIAL_PASSWORD must be configured with 12 to 72 characters before importing students");
+        }
+
+        List<User> newUsers = new ArrayList<>();
+        for (String email : emailsToCreate) {
+            User user = new User(displayNameFromEmail(email), email,
+                    passwordEncoder.encode(studentInitialPassword), Role.USER);
             user.setCampus(campus);
-            user.setEmailVerified(false);
+            user.setEmailVerified(true);
             newUsers.add(user);
         }
+        for (User user : pendingStudents) {
+            user.setPasswordHash(passwordEncoder.encode(studentInitialPassword));
+            if (campus != null) {
+                user.setCampus(campus);
+            }
+            user.setEmailVerified(true);
+        }
         userRepository.saveAll(newUsers);
-        return new BulkStudentImportResponse(newUsers.size(), alreadyRegistered);
+        userRepository.saveAll(pendingStudents);
+        return new BulkStudentImportResponse(newUsers.size() + pendingStudents.size(), alreadyRegistered);
     }
 
     @Transactional
@@ -291,12 +316,6 @@ public class SuperAdminService {
             throw AppException.badRequest("INVALID_CAMPUS", "The selected location is not a campus");
         }
         return campus;
-    }
-
-    private String randomInitialPassword() {
-        byte[] random = new byte[32];
-        SECURE_RANDOM.nextBytes(random);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(random);
     }
 
     private String displayNameFromEmail(String email) {
