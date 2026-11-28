@@ -57,6 +57,24 @@ mandatory reason and one of these decisions:
 }
 ```
 
+```json
+{
+  "decision": "CONFIRM_MISUSE",
+  "reason": "The evidence confirms intentional misuse."
+}
+```
+
 Upholding sets the status to `REJECTED`; returning it to work sets `REOPENED`
 and assigns an eligible supervisor when one is available. The final decision,
 reason, actor, and timestamp are also recorded in the user-visible timeline.
+`CONFIRM_MISUSE` is a distinct final decision; a rejection or an upheld
+rejection alone is not counted as intentional misuse.
+If an appeal later results in `REOPEN_FOR_WORK`, the prior misuse confirmation
+is overturned and no longer contributes to the student's rolling count.
+
+After an administrator confirms five intentional-misuse cases for a student
+within the preceding 90 days, new non-critical complaints from that student
+receive `LOW` priority for as long as at least five confirmations remain in
+that rolling window. Force-critical and other `CRITICAL` complaints are never
+downgraded. The new complaint's timeline explains when this priority rule
+applies.

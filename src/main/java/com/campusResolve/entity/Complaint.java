@@ -10,6 +10,8 @@ import java.time.Instant;
 @Table(name = "complaints", indexes = {
         @Index(name = "idx_complaint_status", columnList = "status"),
         @Index(name = "idx_complaint_submitted_by", columnList = "submitted_by_id"),
+        @Index(name = "idx_complaint_misuse_by_date",
+                columnList = "submitted_by_id,intentional_misuse_confirmed_at"),
         @Index(name = "idx_complaint_department", columnList = "department_id"),
         @Index(name = "idx_complaint_resolution_due", columnList = "resolution_due_at")
 })
@@ -90,6 +92,8 @@ public class Complaint {
     private int reopenCount;
     @Column(name = "rejection_appeal_used", nullable = false, columnDefinition = "boolean default false")
     private boolean rejectionAppealUsed;
+    @Column(name = "intentional_misuse_confirmed_at")
+    private Instant intentionalMisuseConfirmedAt;
 
     @Version
     private Long version;
@@ -151,6 +155,7 @@ public class Complaint {
     public int getReopenCount() { return reopenCount; }
     public boolean isRejectionAppealUsed() { return rejectionAppealUsed; }
     public Instant getCreatedAt() { return createdAt; }
+    public Instant getIntentionalMisuseConfirmedAt() { return intentionalMisuseConfirmedAt; }
 
     public void setTrackingId(String trackingId) { this.trackingId = trackingId; }
     public void setBusNumber(String busNumber) { this.busNumber = busNumber; }
@@ -164,6 +169,12 @@ public class Complaint {
     public void incrementReopenCount() { this.reopenCount++; }
     public void markRejectionAppealUsed() { this.rejectionAppealUsed = true; }
     public void resetRejectionAppealUsed() { this.rejectionAppealUsed = false; }
+    public void confirmIntentionalMisuse(Instant confirmedAt) {
+        this.intentionalMisuseConfirmedAt = confirmedAt;
+    }
+    public void clearIntentionalMisuseConfirmation() {
+        this.intentionalMisuseConfirmedAt = null;
+    }
     public void setPriority(Priority priority) { this.priority = priority; }
     public void markResponseBreached() { this.responseBreached = true; }
     public void markResolutionBreached() { this.resolutionBreached = true; }

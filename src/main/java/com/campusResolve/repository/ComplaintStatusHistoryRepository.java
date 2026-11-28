@@ -1,6 +1,7 @@
 package com.campusResolve.repository;
 
 import com.campusResolve.entity.ComplaintStatusHistory;
+import com.campusResolve.enums.ComplaintStatus;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.domain.Page;
@@ -8,10 +9,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.time.Instant;
 
 public interface ComplaintStatusHistoryRepository extends JpaRepository<ComplaintStatusHistory, Long> {
     List<ComplaintStatusHistory> findByComplaintIdOrderByCreatedAtAsc(Long complaintId);
     Page<ComplaintStatusHistory> findAllByOrderByCreatedAtDesc(Pageable pageable);
+    long countByToStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+            ComplaintStatus toStatus, Instant from, Instant until);
 
     @Query("select h from ComplaintStatusHistory h where h.complaint.department.id = :departmentId order by h.createdAt desc")
     Page<ComplaintStatusHistory> findByDepartmentId(@Param("departmentId") Long departmentId, Pageable pageable);

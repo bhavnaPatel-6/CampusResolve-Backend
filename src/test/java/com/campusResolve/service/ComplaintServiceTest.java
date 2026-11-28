@@ -6,6 +6,7 @@ import com.campusResolve.dto.PageResponse;
 import com.campusResolve.entity.Category;
 import com.campusResolve.entity.Complaint;
 import com.campusResolve.entity.Department;
+import com.campusResolve.entity.ComplaintStatusHistory;
 import com.campusResolve.entity.SlaRule;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.AccountStatus;
@@ -28,9 +29,11 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,6 +41,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -98,6 +103,63 @@ class ComplaintServiceTest {
                         null, null, null, null, true), 1L);
 
         assertTrue(response.shared());
+    }
+
+    @Test
+    void fiveRecentAdminConfirmedMisuseCasesLowerNewComplaintPriorityAndExplainIt() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(complaintRepository.countConfirmedMisuseForUser(
+                eq(1L), any(Instant.class), any(Instant.class))).thenReturn(5L);
+        when(slaRuleRepository.findByPriority(Priority.LOW))
+                .thenReturn(Optional.of(new SlaRule(Priority.LOW, 120, 1440)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null, null, null, null, null), 1L);
+
+        assertEquals(Priority.LOW, response.priority());
+        ArgumentCaptor<ComplaintStatusHistory> history = ArgumentCaptor.forClass(ComplaintStatusHistory.class);
+        verify(historyRepository, atLeastOnce()).save(history.capture());
+        assertTrue(history.getAllValues().get(0).getNote().contains("5 intentional-misuse cases"));
+    }
+
+    @Test
+    void fourRecentAdminConfirmedMisuseCasesDoNotLowerNewComplaintPriority() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        when(userRepository.findById(1L))
+                .thenReturn(Optional.of(new User("Student", "student@example.test", "hash", Role.USER)));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(complaintRepository.countConfirmedMisuseForUser(
+                eq(1L), any(Instant.class), any(Instant.class))).thenReturn(4L);
+        when(slaRuleRepository.findByPriority(Priority.MEDIUM))
+                .thenReturn(Optional.of(new SlaRule(Priority.MEDIUM, 60, 480)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null, null, null, null, null), 1L);
+
+        assertEquals(Priority.MEDIUM, response.priority());
+    }
+
+    @Test
+    void forceCriticalComplaintIsNeverDowngradedForConfirmedMisuse() {
+        Department department = department();
+        Category category = new Category("Emergency", department, Priority.CRITICAL, true, false);
+        when(userRepository.findById(1L))
+                .thenReturn(Optional.of(new User("Student", "student@example.test", "hash", Role.USER)));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(slaRuleRepository.findByPriority(Priority.CRITICAL))
+                .thenReturn(Optional.of(new SlaRule(Priority.CRITICAL, 5, 30)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null, null, null, null, null), 1L);
+
+        assertEquals(Priority.CRITICAL, response.priority());
+        verify(complaintRepository, never()).countConfirmedMisuseForUser(
+                eq(1L), any(Instant.class), any(Instant.class));
     }
 
     @Test
@@ -214,6 +276,42 @@ class ComplaintServiceTest {
         assertEquals(1, complaint.getReopenCount());
         verify(historyRepository, org.mockito.Mockito.times(2))
                 .save(any(com.campusResolve.entity.ComplaintStatusHistory.class));
+    }
+
+    @Test
+    void adminConfirmationOfIntentionalMisuseIsPersistedAsASeparateFinalDecision() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = mock(User.class);
+        when(owner.getId()).thenReturn(1L);
+        User superAdmin = mock(User.class);
+        when(superAdmin.getId()).thenReturn(3L);
+        Complaint complaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        complaint.setTrackingId("CMP-REVIEW-MISUSE");
+        complaint.setStatus(ComplaintStatus.ADMIN_REVIEW);
+        when(complaintRepository.findByTrackingIdForUpdate("CMP-REVIEW-MISUSE"))
+                .thenReturn(Optional.of(complaint));
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(userRepository.findById(3L)).thenReturn(Optional.of(superAdmin));
+
+        var result = complaintService.decideReview("CMP-REVIEW-MISUSE",
+                ComplaintReviewDecision.CONFIRM_MISUSE, "Evidence showed deliberate misuse",
+                new AuthUser(3L, "admin@example.test", Role.SUPER_ADMIN));
+
+        assertEquals(ComplaintStatus.REJECTED, result.status());
+        assertNotNull(complaint.getIntentionalMisuseConfirmedAt());
+        complaintService.appealRejection("CMP-REVIEW-MISUSE", "Please reconsider",
+                new AuthUser(1L, "student@example.test", Role.USER));
+        var reopened = complaintService.decideReview("CMP-REVIEW-MISUSE",
+                ComplaintReviewDecision.REOPEN_FOR_WORK, "Appeal evidence changes the decision",
+                new AuthUser(3L, "admin@example.test", Role.SUPER_ADMIN));
+
+        assertEquals(ComplaintStatus.REOPENED, reopened.status());
+        assertNull(complaint.getIntentionalMisuseConfirmedAt());
+        ArgumentCaptor<ComplaintStatusHistory> history = ArgumentCaptor.forClass(ComplaintStatusHistory.class);
+        verify(historyRepository, org.mockito.Mockito.times(3)).save(history.capture());
+        assertTrue(history.getAllValues().get(2).getNote().contains("confirmation overturned"));
     }
 
     @Test

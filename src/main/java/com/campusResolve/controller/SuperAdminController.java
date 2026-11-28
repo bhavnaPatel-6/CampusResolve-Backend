@@ -4,6 +4,7 @@ import com.campusResolve.common.ApiResponse;
 import com.campusResolve.dto.*;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.security.AuthUser;
+import com.campusResolve.service.SuperAdminAnalyticsService;
 import com.campusResolve.service.SuperAdminService;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -11,6 +12,8 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.time.LocalDate;
+import org.springframework.format.annotation.DateTimeFormat;
 
 @RestController
 @RequestMapping("/api/v1/super-admin")
@@ -18,9 +21,19 @@ import java.util.List;
 public class SuperAdminController {
 
     private final SuperAdminService superAdminService;
+    private final SuperAdminAnalyticsService analyticsService;
 
-    public SuperAdminController(SuperAdminService superAdminService) {
+    public SuperAdminController(SuperAdminService superAdminService,
+                                SuperAdminAnalyticsService analyticsService) {
         this.superAdminService = superAdminService;
+        this.analyticsService = analyticsService;
+    }
+
+    @GetMapping("/analytics")
+    public ApiResponse<SuperAdminAnalyticsResponse> analytics(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
+        return ApiResponse.ok(analyticsService.getAnalytics(startDate, endDate));
     }
 
     @GetMapping("/users")

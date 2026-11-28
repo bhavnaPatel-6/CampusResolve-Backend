@@ -33,6 +33,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 @SpringBootTest(properties = {
@@ -119,6 +121,42 @@ class CampusResolveApplicationTests {
 						.header("Authorization", "Bearer " + superAdminToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.success").value(true));
+	}
+
+	@Test
+	void superAdminAnalyticsReturnsAggregatesAndRejectsInvalidDateRanges() throws Exception {
+		String userToken = login("student@campus.test", "accessToken");
+		mockMvc.perform(get("/api/v1/super-admin/analytics")
+						.header("Authorization", "Bearer " + userToken))
+				.andExpect(status().isForbidden());
+
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+		mockMvc.perform(get("/api/v1/super-admin/analytics")
+						.header("Authorization", "Bearer " + superAdminToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.startDate").isNotEmpty())
+				.andExpect(jsonPath("$.data.endDate").isNotEmpty())
+				.andExpect(jsonPath("$.data.totalComplaints").isNumber())
+				.andExpect(jsonPath("$.data.statusCounts").isArray())
+				.andExpect(jsonPath("$.data.priorityCounts").isArray())
+				.andExpect(jsonPath("$.data.categoryCounts").isArray())
+				.andExpect(jsonPath("$.data.departmentBreaches").isArray())
+				.andExpect(jsonPath("$.data.monthlyTrend").isArray())
+				.andExpect(jsonPath("$.data.reviewMetrics.confirmedMisuseComplaints").isNumber());
+
+		mockMvc.perform(get("/api/v1/super-admin/analytics")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.param("startDate", "2090-01-01")
+						.param("endDate", "2090-01-01"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.totalComplaints").value(0));
+
+		LocalDate today = LocalDate.now(ZoneOffset.UTC);
+		mockMvc.perform(get("/api/v1/super-admin/analytics")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.param("startDate", today.toString())
+						.param("endDate", today.minusDays(1).toString()))
+				.andExpect(status().isBadRequest());
 	}
 
 	@Test
@@ -325,6 +363,46 @@ class CampusResolveApplicationTests {
 						.content("{\"decision\":\"UPHOLD_REJECTION\",\"reason\":\"Duplicate confirmed\"}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status").value("REJECTED"));
+	}
+
+	@Test
+	void fiveAdminConfirmedMisuseCasesLowerNextNonCriticalComplaintPriority() throws Exception {
+		String supervisorToken = login("supervisor@campus.test", "accessToken");
+		String studentToken = login("student@campus.test", "accessToken");
+		String adminToken = login("superadmin@campus.test", "accessToken");
+
+		for (int i = 0; i < 5; i++) {
+			Complaint complaint = assignedTestComplaint("misuse");
+			mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/reject")
+							.header("Authorization", "Bearer " + supervisorToken)
+							.contentType(APPLICATION_JSON)
+							.content("{\"reason\":\"Possible deliberate misuse\",\"suspectedMisuse\":true}"))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.status").value("ADMIN_REVIEW"));
+
+			mockMvc.perform(post("/api/v1/admin/complaints/" + complaint.getTrackingId() + "/review")
+							.header("Authorization", "Bearer " + adminToken)
+							.contentType(APPLICATION_JSON)
+							.content("{\"decision\":\"CONFIRM_MISUSE\",\"reason\":\"Intentional misuse confirmed\"}"))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.status").value("REJECTED"));
+		}
+
+		Category category = categoryRepository.findAll().stream()
+				.filter(item -> item.getName().startsWith("Review Category "))
+				.findFirst()
+				.orElseThrow();
+		String request = """
+				{"title":"Another report","description":"A new non-critical complaint","categoryId":%d,
+				"locationId":null,"busNumber":null,"route":null,"stop":null,"priority":"MEDIUM","shared":false}
+				""".formatted(category.getId());
+
+		mockMvc.perform(post("/api/v1/complaints")
+						.header("Authorization", "Bearer " + studentToken)
+						.contentType(APPLICATION_JSON)
+						.content(request))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.priority").value("LOW"));
 	}
 
 	private Complaint assignedTestComplaint(String prefix) {

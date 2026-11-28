@@ -85,11 +85,18 @@ public class ComplaintService {
 
         // Department aur priority backend tay karta hai, app nahi
         Department department = category.getDepartment();
-        Priority priority = decidePriority(category, request.priority());
+        Instant now = Instant.now();
+        Priority standardPriority = decidePriority(category, request.priority());
+        long recentConfirmedMisuse = 0;
+        if (!category.isForceCritical() && standardPriority != Priority.CRITICAL) {
+            recentConfirmedMisuse = complaintRepository.countConfirmedMisuseForUser(
+                    userId, now.minus(Duration.ofDays(90)), now);
+        }
+        boolean priorityReduced = recentConfirmedMisuse >= 5;
+        Priority priority = priorityReduced ? Priority.LOW : standardPriority;
 
         SlaRule sla = slaRuleRepository.findByPriority(priority)
                 .orElseThrow(() -> new IllegalStateException("No SLA rule for " + priority));
-        Instant now = Instant.now();
 
         Complaint complaint = new Complaint(
                 request.title().trim(),
@@ -109,7 +116,11 @@ public class ComplaintService {
 
         // Timeline ki pehli entry
         historyRepository.save(new ComplaintStatusHistory(
-                complaint, null, ComplaintStatus.SUBMITTED, user, "Complaint submitted"));
+                complaint, null, ComplaintStatus.SUBMITTED, user,
+                priorityReduced
+                        ? "Complaint submitted with LOW priority because " + recentConfirmedMisuse
+                                + " intentional-misuse cases were confirmed by an administrator in the last 90 days"
+                        : "Complaint submitted"));
 
         User supervisor = leastLoadedSupervisor(department);
         if (supervisor != null) {
@@ -324,8 +335,20 @@ public class ComplaintService {
             return ComplaintResponse.from(complaint);
         }
 
+        if (decision == ComplaintReviewDecision.CONFIRM_MISUSE) {
+            Instant confirmedAt = Instant.now();
+            complaint.setStatus(ComplaintStatus.REJECTED);
+            complaint.confirmIntentionalMisuse(confirmedAt);
+            historyRepository.save(new ComplaintStatusHistory(
+                    complaint, oldStatus, ComplaintStatus.REJECTED, userFor(auth),
+                    "Administrator confirmed intentional misuse: " + reason.trim()));
+            return ComplaintResponse.from(complaint);
+        }
+
         User supervisor = leastLoadedSupervisor(complaint.getDepartment());
+        boolean overturnedMisuseConfirmation = complaint.getIntentionalMisuseConfirmedAt() != null;
         complaint.setStatus(ComplaintStatus.REOPENED);
+        complaint.clearIntentionalMisuseConfirmation();
         complaint.setResolvedAt(null);
         complaint.setClosedAt(null);
         complaint.incrementReopenCount();
@@ -333,9 +356,12 @@ public class ComplaintService {
         String assignment = supervisor == null
                 ? "No eligible supervisor was available for assignment"
                 : "Assigned to supervisor " + supervisor.getId();
+        String decisionNote = overturnedMisuseConfirmation
+                ? "Prior intentional-misuse confirmation overturned; returned to work: " + reason.trim()
+                : "Administrator returned complaint to work: " + reason.trim() + "; " + assignment;
         historyRepository.save(new ComplaintStatusHistory(
                 complaint, oldStatus, ComplaintStatus.REOPENED, userFor(auth),
-                "Administrator returned complaint to work: " + reason.trim() + "; " + assignment));
+                decisionNote));
         return ComplaintResponse.from(complaint);
     }
 
