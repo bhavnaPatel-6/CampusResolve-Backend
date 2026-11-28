@@ -4,6 +4,7 @@ import com.campusResolve.common.AppException;
 import com.campusResolve.entity.Complaint;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.Role;
+import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.repository.ComplaintAttachmentRepository;
 import com.campusResolve.repository.UserRepository;
 import com.campusResolve.security.AuthUser;
@@ -80,6 +81,45 @@ class ComplaintAttachmentServiceTest {
         assertThrows(AppException.class, () -> attachmentService.upload(
                 4L, file, "COMPLAINT_EVIDENCE", auth));
 
+        verify(storage, never()).put(any(), any(), any());
+    }
+
+    @Test
+    void onlyStaffCanUploadResolutionProofWhileComplaintIsInProgress() throws Exception {
+        MockMultipartFile file = new MockMultipartFile("file", "proof.png",
+                "image/png", pngSignature());
+
+        AppException forbidden = assertThrows(AppException.class, () -> attachmentService.upload(
+                4L, file, "RESOLUTION_PROOF", auth));
+        assertEquals("RESOLUTION_PROOF_FORBIDDEN", forbidden.getCode());
+
+        AuthUser supervisorAuth = new AuthUser(8L, "supervisor@example.test", Role.SUPERVISOR);
+        Complaint complaint = mock(Complaint.class);
+        when(complaint.getStatus()).thenReturn(ComplaintStatus.IN_PROGRESS);
+        when(complaintService.findViewableForUpdate(4L, supervisorAuth)).thenReturn(complaint);
+        when(userRepository.findById(8L))
+                .thenReturn(Optional.of(new User("Supervisor", "supervisor@example.test", "hash", Role.SUPERVISOR)));
+
+        var result = attachmentService.upload(4L, file, "RESOLUTION_PROOF", supervisorAuth);
+
+        assertEquals("RESOLUTION_PROOF", result.purpose());
+        verify(storage).put(any(String.class), any(byte[].class),
+                org.mockito.ArgumentMatchers.eq("image/png"));
+    }
+
+    @Test
+    void resolutionProofCannotBeUploadedAfterWorkLeavesInProgress() throws Exception {
+        AuthUser supervisorAuth = new AuthUser(8L, "supervisor@example.test", Role.SUPERVISOR);
+        Complaint complaint = mock(Complaint.class);
+        when(complaint.getStatus()).thenReturn(ComplaintStatus.RESOLVED);
+        when(complaintService.findViewableForUpdate(4L, supervisorAuth)).thenReturn(complaint);
+        MockMultipartFile file = new MockMultipartFile("file", "proof.png",
+                "image/png", pngSignature());
+
+        AppException error = assertThrows(AppException.class, () -> attachmentService.upload(
+                4L, file, "RESOLUTION_PROOF", supervisorAuth));
+
+        assertEquals("INVALID_RESOLUTION_PROOF_STATUS", error.getCode());
         verify(storage, never()).put(any(), any(), any());
     }
 

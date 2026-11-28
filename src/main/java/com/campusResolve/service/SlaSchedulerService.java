@@ -2,14 +2,18 @@ package com.campusResolve.service;
 
 import com.campusResolve.entity.Complaint;
 import com.campusResolve.entity.ComplaintStatusHistory;
+import com.campusResolve.entity.Department;
 import com.campusResolve.entity.InAppNotification;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.Priority;
+import com.campusResolve.enums.Role;
 import com.campusResolve.repository.ComplaintRepository;
 import com.campusResolve.repository.ComplaintStatusHistoryRepository;
 import com.campusResolve.repository.EscalationRuleRepository;
 import com.campusResolve.repository.InAppNotificationRepository;
+import com.campusResolve.repository.UserRepository;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class SlaSchedulerService {
@@ -32,15 +37,18 @@ public class SlaSchedulerService {
     private final ComplaintStatusHistoryRepository historyRepository;
     private final InAppNotificationRepository notificationRepository;
     private final EscalationRuleRepository escalationRuleRepository;
+    private final UserRepository userRepository;
 
     public SlaSchedulerService(ComplaintRepository complaintRepository,
                                ComplaintStatusHistoryRepository historyRepository,
                                InAppNotificationRepository notificationRepository,
-                               EscalationRuleRepository escalationRuleRepository) {
+                               EscalationRuleRepository escalationRuleRepository,
+                               UserRepository userRepository) {
         this.complaintRepository = complaintRepository;
         this.historyRepository = historyRepository;
         this.notificationRepository = notificationRepository;
         this.escalationRuleRepository = escalationRuleRepository;
+        this.userRepository = userRepository;
     }
 
     @Scheduled(fixedDelayString = "${app.sla.scheduler-delay-ms:60000}")
@@ -148,6 +156,24 @@ public class SlaSchedulerService {
         if (assignee != null) {
             addNotification(assignee, complaint, eventKey, title, message);
         }
+        userRepository.findByRoleInAndAccountStatus(
+                        List.of(Role.ADMIN, Role.SUPER_ADMIN), AccountStatus.ACTIVE)
+                .stream()
+                .filter(admin -> canReviewAlertsFor(complaint, admin))
+                .forEach(admin -> addNotification(admin, complaint, eventKey, title, message));
+    }
+
+    private boolean canReviewAlertsFor(Complaint complaint, User admin) {
+        if (admin.getRole() == Role.SUPER_ADMIN) {
+            return true;
+        }
+        Department department = admin.getDepartment();
+        if (complaint.getDepartment().isRestricted()) {
+            return department != null
+                    && Objects.equals(department.getId(), complaint.getDepartment().getId());
+        }
+        return department == null
+                || Objects.equals(department.getId(), complaint.getDepartment().getId());
     }
 
     private void addNotification(User user, Complaint complaint, String eventKey,

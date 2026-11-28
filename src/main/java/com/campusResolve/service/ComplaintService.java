@@ -40,6 +40,7 @@ public class ComplaintService {
             ComplaintStatus.REOPENED);
 
     private final ComplaintRepository complaintRepository;
+    private final ComplaintAttachmentRepository attachmentRepository;
     private final ComplaintStatusHistoryRepository historyRepository;
     private final CategoryRepository categoryRepository;
     private final LocationRepository locationRepository;
@@ -47,12 +48,14 @@ public class ComplaintService {
     private final SlaRuleRepository slaRuleRepository;
 
     public ComplaintService(ComplaintRepository complaintRepository,
+                            ComplaintAttachmentRepository attachmentRepository,
                             ComplaintStatusHistoryRepository historyRepository,
                             CategoryRepository categoryRepository,
                             LocationRepository locationRepository,
                             UserRepository userRepository,
                             SlaRuleRepository slaRuleRepository) {
         this.complaintRepository = complaintRepository;
+        this.attachmentRepository = attachmentRepository;
         this.historyRepository = historyRepository;
         this.categoryRepository = categoryRepository;
         this.locationRepository = locationRepository;
@@ -379,6 +382,26 @@ public class ComplaintService {
 
     @Transactional
     public ComplaintResponse resolve(String trackingId, String note, AuthUser auth) {
+        if (note == null || note.isBlank()) {
+            Complaint candidate = findViewable(trackingId, auth);
+            if (candidate.getStatus() != ComplaintStatus.IN_PROGRESS) {
+                throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                        "Only an in-progress complaint can be resolved");
+            }
+            Instant workStartedAt = historyRepository
+                    .findTopByComplaintIdAndToStatusOrderByCreatedAtDesc(
+                            candidate.getId(), ComplaintStatus.IN_PROGRESS)
+                    .map(ComplaintStatusHistory::getCreatedAt)
+                    .orElse(null);
+            long proofCount = workStartedAt == null ? 0
+                    : attachmentRepository.countByComplaintIdAndPurposeAndCreatedAtGreaterThanEqualAndDeletedAtIsNull(
+                            candidate.getId(), "RESOLUTION_PROOF", workStartedAt);
+            if (proofCount == 0) {
+                throw AppException.badRequest("RESOLUTION_PROOF_REQUIRED",
+                        "Provide a resolution note or upload a resolution proof photo before resolving");
+            }
+            note = "Resolved with a resolution proof photo";
+        }
         Complaint complaint = transitionComplaint(trackingId, ComplaintStatus.RESOLVED,
                 List.of(ComplaintStatus.IN_PROGRESS), note, auth);
         complaint.setResolvedAt(Instant.now());
@@ -439,6 +462,21 @@ public class ComplaintService {
         Page<Complaint> complaints = complaintRepository.findAdminUnassigned(
                 OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
                 pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> adminAtRisk(AuthUser auth, int withinHours,
+                                                       int page, int size) {
+        requireAdmin(auth);
+        if (withinHours < 1 || withinHours > 168) {
+            throw AppException.badRequest("INVALID_RISK_WINDOW",
+                    "withinHours must be between 1 and 168");
+        }
+        Instant now = Instant.now();
+        Page<Complaint> complaints = complaintRepository.findAdminAtRisk(
+                OPEN_STATUSES, now, now.plus(Duration.ofHours(withinHours)),
+                adminDepartmentId(auth), auth.role() == Role.SUPER_ADMIN, pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -583,7 +621,7 @@ public class ComplaintService {
     }
 
     private boolean canView(Complaint complaint, AuthUser auth) {
-        if (complaint.getSubmittedBy().getId().equals(auth.id())) {
+        if (Objects.equals(complaint.getSubmittedBy().getId(), auth.id())) {
             return true; // apni complaint
         }
         return switch (auth.role()) {

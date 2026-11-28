@@ -9,10 +9,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.time.Instant;
 
 public interface ComplaintStatusHistoryRepository extends JpaRepository<ComplaintStatusHistory, Long> {
     List<ComplaintStatusHistory> findByComplaintIdOrderByCreatedAtAsc(Long complaintId);
+    Optional<ComplaintStatusHistory> findTopByComplaintIdAndToStatusOrderByCreatedAtDesc(
+            Long complaintId, ComplaintStatus toStatus);
     Page<ComplaintStatusHistory> findAllByOrderByCreatedAtDesc(Pageable pageable);
     long countByToStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
             ComplaintStatus toStatus, Instant from, Instant until);

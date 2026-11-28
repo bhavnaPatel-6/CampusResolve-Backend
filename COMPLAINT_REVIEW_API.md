@@ -78,3 +78,25 @@ receive `LOW` priority for as long as at least five confirmations remain in
 that rolling window. Force-critical and other `CRITICAL` complaints are never
 downgraded. The new complaint's timeline explains when this priority rule
 applies.
+
+## Resolution proof
+
+When staff resolves a complaint, provide either a resolution note or a proof
+photo. A note is sent in the existing resolve request:
+
+`POST /complaints/{trackingId}/resolve`
+
+```json
+{
+  "note": "The damaged light was replaced and tested."
+}
+```
+
+If there is no note, assigned/authorized staff must upload a photo while the
+complaint is `IN_PROGRESS`:
+
+`POST /complaints/{complaintId}/attachments` as multipart form data, with
+`file` and `purpose=RESOLUTION_PROOF`.
+
+The complainant can inspect attachments and the timeline, then confirm the
+resolution or reopen the complaint if it is still unresolved.

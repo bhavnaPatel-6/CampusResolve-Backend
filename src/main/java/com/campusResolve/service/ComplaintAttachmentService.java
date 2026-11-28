@@ -7,6 +7,8 @@ import com.campusResolve.dto.AttachmentResponse;
 import com.campusResolve.entity.Complaint;
 import com.campusResolve.entity.ComplaintAttachment;
 import com.campusResolve.entity.User;
+import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.Role;
 import com.campusResolve.repository.ComplaintAttachmentRepository;
 import com.campusResolve.repository.UserRepository;
 import com.campusResolve.security.AuthUser;
@@ -56,9 +58,18 @@ public class ComplaintAttachmentService {
                     "A complaint can have at most 5 active images");
         }
         String normalizedPurpose = purpose == null ? "" : purpose.trim().toUpperCase(Locale.ROOT);
-        if (!"COMPLAINT_EVIDENCE".equals(normalizedPurpose)) {
+        if ("RESOLUTION_PROOF".equals(normalizedPurpose)) {
+            if (auth.role() == Role.USER) {
+                throw AppException.forbidden("RESOLUTION_PROOF_FORBIDDEN",
+                        "Only assigned staff can upload resolution proof");
+            }
+            if (complaint.getStatus() != ComplaintStatus.IN_PROGRESS) {
+                throw AppException.conflict("INVALID_RESOLUTION_PROOF_STATUS",
+                        "Resolution proof can only be uploaded while work is in progress");
+            }
+        } else if (!"COMPLAINT_EVIDENCE".equals(normalizedPurpose)) {
             throw AppException.badRequest("INVALID_ATTACHMENT_PURPOSE",
-                    "Only COMPLAINT_EVIDENCE is supported");
+                    "Purpose must be COMPLAINT_EVIDENCE or RESOLUTION_PROOF");
         }
 
         byte[] content = readFile(file);

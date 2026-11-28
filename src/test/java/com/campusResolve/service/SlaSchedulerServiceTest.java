@@ -13,6 +13,7 @@ import com.campusResolve.repository.ComplaintRepository;
 import com.campusResolve.repository.ComplaintStatusHistoryRepository;
 import com.campusResolve.repository.EscalationRuleRepository;
 import com.campusResolve.repository.InAppNotificationRepository;
+import com.campusResolve.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -37,6 +38,7 @@ class SlaSchedulerServiceTest {
     private ComplaintStatusHistoryRepository historyRepository;
     private InAppNotificationRepository notificationRepository;
     private EscalationRuleRepository escalationRuleRepository;
+    private UserRepository userRepository;
     private SlaSchedulerService scheduler;
 
     @BeforeEach
@@ -45,8 +47,10 @@ class SlaSchedulerServiceTest {
         historyRepository = mock(ComplaintStatusHistoryRepository.class);
         notificationRepository = mock(InAppNotificationRepository.class);
         escalationRuleRepository = mock(EscalationRuleRepository.class);
+        userRepository = mock(UserRepository.class);
         scheduler = new SlaSchedulerService(
-                complaintRepository, historyRepository, notificationRepository, escalationRuleRepository);
+                complaintRepository, historyRepository, notificationRepository, escalationRuleRepository,
+                userRepository);
     }
 
     @Test
@@ -62,6 +66,28 @@ class SlaSchedulerServiceTest {
         assertTrue(complaint.isResponseWarned75());
         assertFalse(complaint.isResponseWarned90());
         verify(notificationRepository, times(1)).save(any(InAppNotification.class));
+    }
+
+    @Test
+    void sendsSlaRiskAlertToAuthorizedDepartmentAdmin() {
+        Instant responseDue = Instant.now().plusSeconds(80);
+        Department department = new Department("General", "GEN", false);
+        Category category = new Category("General issue", department, Priority.LOW, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        Complaint complaint = new Complaint("Test complaint", "Description", category, department, null,
+                Priority.LOW, owner, responseDue, responseDue.plusSeconds(900));
+        User admin = new User("Admin", "admin@example.test", "hash", Role.ADMIN);
+        admin.setDepartment(department);
+        long responseDuration = Duration.between(complaint.getCreatedAt(), complaint.getResponseDueAt()).toMillis();
+        Instant warningTime = complaint.getCreatedAt().plusMillis((long) (responseDuration * 0.75));
+        when(complaintRepository.findByStatusIn(anyCollection())).thenReturn(List.of(complaint));
+        when(userRepository.findByRoleInAndAccountStatus(anyCollection(), any()))
+                .thenReturn(List.of(admin));
+
+        scheduler.processAt(warningTime);
+
+        assertTrue(complaint.isResponseWarned75());
+        verify(notificationRepository, times(2)).save(any(InAppNotification.class));
     }
 
     @Test

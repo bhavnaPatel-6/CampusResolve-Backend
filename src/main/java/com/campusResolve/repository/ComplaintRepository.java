@@ -4,6 +4,8 @@ import com.campusResolve.entity.Complaint;
 import com.campusResolve.dto.AnalyticsCountResponse;
 import com.campusResolve.dto.ComplaintPriorityCountResponse;
 import com.campusResolve.dto.ComplaintStatusCountResponse;
+import com.campusResolve.dto.CampusPulseLocationAggregate;
+import com.campusResolve.dto.CampusPulseMonthAggregate;
 import com.campusResolve.dto.DepartmentBreachAggregate;
 import com.campusResolve.dto.MonthlyComplaintAggregate;
 import com.campusResolve.enums.ComplaintStatus;
@@ -101,6 +103,74 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
             where c.intentionalMisuseConfirmedAt >= :from and c.intentionalMisuseConfirmedAt < :until
             """)
     long countConfirmedMisuseBetween(@Param("from") Instant from, @Param("until") Instant until);
+
+    @Query("""
+            select c from Complaint c
+            where c.status in :openStatuses
+              and (((c.firstResponseAt is null) and c.responseDueAt > :now
+                    and c.responseDueAt <= :dueBefore)
+                   or (c.resolutionDueAt > :now and c.resolutionDueAt <= :dueBefore))
+              and (:superAdmin = true or
+                   (:departmentId is null and c.department.restricted = false) or
+                   (:departmentId is not null and c.department.id = :departmentId))
+            order by case
+                when c.firstResponseAt is null and c.responseDueAt <= c.resolutionDueAt
+                then c.responseDueAt else c.resolutionDueAt end asc
+            """)
+    Page<Complaint> findAdminAtRisk(@Param("openStatuses") Collection<ComplaintStatus> openStatuses,
+                                    @Param("now") Instant now,
+                                    @Param("dueBefore") Instant dueBefore,
+                                    @Param("departmentId") Long departmentId,
+                                    @Param("superAdmin") boolean superAdmin,
+                                    Pageable pageable);
+
+    @Query("""
+            select new com.campusResolve.dto.CampusPulseLocationAggregate(
+                loc.id, loc.name, loc.type, parent.id, count(c))
+            from Complaint c
+            left join c.location loc
+            left join loc.parent parent
+            where c.submittedBy.campus.id = :campusId
+              and c.location is not null
+              and loc.active = true
+              and c.createdAt >= :from and c.createdAt < :until
+              and c.shared = true
+              and c.department.restricted = false
+              and c.category.restricted = false
+              and c.status not in (
+                  com.campusResolve.enums.ComplaintStatus.CANCELLED,
+                  com.campusResolve.enums.ComplaintStatus.REJECTED,
+                  com.campusResolve.enums.ComplaintStatus.ADMIN_REVIEW,
+                  com.campusResolve.enums.ComplaintStatus.APPEAL_PENDING)
+            group by loc.id, loc.name, loc.type, parent.id
+            having count(c) >= :minimumReports
+            order by count(c) desc, loc.name
+            """)
+    List<CampusPulseLocationAggregate> campusPulseLocations(@Param("campusId") Long campusId,
+                                                            @Param("from") Instant from,
+                                                            @Param("until") Instant until,
+                                                            @Param("minimumReports") long minimumReports);
+
+    @Query("""
+            select new com.campusResolve.dto.CampusPulseMonthAggregate(
+                function('year', c.createdAt), function('month', c.createdAt), count(c))
+            from Complaint c
+            where c.submittedBy.campus.id = :campusId
+              and c.createdAt >= :from and c.createdAt < :until
+              and c.shared = true
+              and c.department.restricted = false
+              and c.category.restricted = false
+              and c.status not in (
+                  com.campusResolve.enums.ComplaintStatus.CANCELLED,
+                  com.campusResolve.enums.ComplaintStatus.REJECTED,
+                  com.campusResolve.enums.ComplaintStatus.ADMIN_REVIEW,
+                  com.campusResolve.enums.ComplaintStatus.APPEAL_PENDING)
+            group by function('year', c.createdAt), function('month', c.createdAt)
+            order by function('year', c.createdAt), function('month', c.createdAt)
+            """)
+    List<CampusPulseMonthAggregate> campusPulseMonthlyTrend(@Param("campusId") Long campusId,
+                                                            @Param("from") Instant from,
+                                                            @Param("until") Instant until);
 
     @Query("""
             select c from Complaint c

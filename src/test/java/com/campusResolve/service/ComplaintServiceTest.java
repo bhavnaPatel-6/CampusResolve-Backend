@@ -15,6 +15,7 @@ import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
 import com.campusResolve.repository.CategoryRepository;
+import com.campusResolve.repository.ComplaintAttachmentRepository;
 import com.campusResolve.repository.ComplaintRepository;
 import com.campusResolve.repository.ComplaintStatusHistoryRepository;
 import com.campusResolve.repository.LocationRepository;
@@ -50,6 +51,7 @@ import static org.mockito.Mockito.when;
 class ComplaintServiceTest {
 
     private ComplaintRepository complaintRepository;
+    private ComplaintAttachmentRepository attachmentRepository;
     private UserRepository userRepository;
     private CategoryRepository categoryRepository;
     private SlaRuleRepository slaRuleRepository;
@@ -59,12 +61,13 @@ class ComplaintServiceTest {
     @BeforeEach
     void setUp() {
         complaintRepository = mock(ComplaintRepository.class);
+        attachmentRepository = mock(ComplaintAttachmentRepository.class);
         historyRepository = mock(ComplaintStatusHistoryRepository.class);
         categoryRepository = mock(CategoryRepository.class);
         LocationRepository locationRepository = mock(LocationRepository.class);
         userRepository = mock(UserRepository.class);
         slaRuleRepository = mock(SlaRuleRepository.class);
-        complaintService = new ComplaintService(complaintRepository, historyRepository,
+        complaintService = new ComplaintService(complaintRepository, attachmentRepository, historyRepository,
                 categoryRepository, locationRepository, userRepository, slaRuleRepository);
     }
 
@@ -219,6 +222,28 @@ class ComplaintServiceTest {
 
         assertThrows(AppException.class, () -> complaintService.resolve(
                 "CMP-2026-000002", null, new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR)));
+    }
+
+    @Test
+    void resolvingWithoutANoteRequiresResolutionProofFromCurrentWorkCycle() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User supervisor = mock(User.class);
+        when(supervisor.getId()).thenReturn(2L);
+        Complaint complaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, new User("Student", "student@example.test", "hash", Role.USER),
+                Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        complaint.setTrackingId("CMP-2026-RESOLUTION-PROOF");
+        complaint.setAssignedSupervisor(supervisor);
+        complaint.setStatus(ComplaintStatus.IN_PROGRESS);
+        when(complaintRepository.findByTrackingId("CMP-2026-RESOLUTION-PROOF"))
+                .thenReturn(Optional.of(complaint));
+
+        AppException error = assertThrows(AppException.class, () -> complaintService.resolve(
+                "CMP-2026-RESOLUTION-PROOF", null,
+                new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR)));
+
+        assertEquals("RESOLUTION_PROOF_REQUIRED", error.getCode());
     }
 
     @Test

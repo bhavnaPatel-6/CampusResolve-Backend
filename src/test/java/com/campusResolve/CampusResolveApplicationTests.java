@@ -85,6 +85,7 @@ class CampusResolveApplicationTests {
 	@Test
 	void adminApiRequiresAuthentication() throws Exception {
 		mockMvc.perform(get("/api/v1/admin/dashboard")).andExpect(status().isUnauthorized());
+		mockMvc.perform(get("/api/v1/admin/complaints/at-risk")).andExpect(status().isUnauthorized());
 	}
 
 	@Test
@@ -157,6 +158,19 @@ class CampusResolveApplicationTests {
 						.param("startDate", today.toString())
 						.param("endDate", today.minusDays(1).toString()))
 				.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void adminCanViewComplaintsAtRiskWithinTheNextDay() throws Exception {
+		Complaint complaint = assignedTestComplaint("risk");
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(get("/api/v1/admin/complaints/at-risk")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.param("withinHours", "24"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.items[*].trackingId")
+						.value(hasItem(complaint.getTrackingId())));
 	}
 
 	@Test
@@ -293,6 +307,42 @@ class CampusResolveApplicationTests {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.upvoteCount").value(0))
 				.andExpect(jsonPath("$.data.upvoted").value(false));
+	}
+
+	@Test
+	void campusPulseShowsOnlyAggregatedSharedUnrestrictedReports() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+		Location campus = locationRepository.save(new Location(
+				"Pulse Campus " + suffix, LocationType.CAMPUS, null));
+		Location building = locationRepository.save(new Location(
+				"Pulse Building " + suffix, LocationType.BUILDING, campus));
+		Location floor = locationRepository.save(new Location(
+				"Pulse Floor 1 " + suffix, LocationType.FLOOR, building));
+		Department department = departmentRepository.save(new Department(
+				"Pulse Department " + suffix, "P" + suffix, false));
+		Category category = categoryRepository.save(new Category(
+				"Pulse Category " + suffix, department, Priority.MEDIUM, false, false));
+		User owner = new User("Pulse Owner", "pulse-" + suffix + "@example.test", "hash", Role.USER);
+		owner.setCampus(campus);
+		userRepository.save(owner);
+
+		for (int i = 0; i < 3; i++) {
+			Instant now = Instant.now();
+			Complaint complaint = new Complaint("Shared pulse " + i, "Shared report",
+					category, department, floor, Priority.MEDIUM, owner,
+					now.plusSeconds(3600), now.plusSeconds(86400));
+			complaint.setShared(true);
+			complaint.setTrackingId("CMP-PULSE-" + suffix + "-" + i);
+			complaintRepository.save(complaint);
+		}
+
+		mockMvc.perform(get("/api/v1/campuses/" + campus.getId() + "/pulse")
+						.header("Authorization", "Bearer " + jwtService.generateToken(owner)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.visibleReportCount").value(3))
+				.andExpect(jsonPath("$.data.hotspots[0].locationName").value(floor.getName()))
+				.andExpect(jsonPath("$.data.hotspots[0].reportCount").value(3))
+				.andExpect(jsonPath("$.data.hotspots[0].reporterName").doesNotExist());
 	}
 
 	@Test
