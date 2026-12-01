@@ -387,13 +387,15 @@ class ComplaintServiceTest {
         when(complaintRepository.findAllForSuperAdmin(eq(null), eq(null), any(PageRequest.class)))
                 .thenReturn(new PageImpl<>(List.of(resolved), PageRequest.of(0, 20), 1));
 
-        PageResponse<ComplaintResponse> page = complaintService.allForSuperAdmin(
+        PageResponse<com.campusResolve.dto.SuperAdminComplaintResponse> page = complaintService.allForSuperAdmin(
                 new AuthUser(3L, "admin@example.test", Role.SUPER_ADMIN),
                 null, null, 0, 20);
 
         assertEquals(1, page.totalElements());
-        assertEquals(ComplaintStatus.RESOLVED, page.items().get(0).status());
-        assertEquals("Supervisor", page.items().get(0).assigneeName());
+        assertEquals(ComplaintStatus.RESOLVED, page.items().get(0).complaint().status());
+        assertEquals("Supervisor", page.items().get(0).complaint().assigneeName());
+        assertEquals("Student", page.items().get(0).complainant().name());
+        assertEquals("student@example.test", page.items().get(0).complainant().email());
         ArgumentCaptor<PageRequest> request = ArgumentCaptor.forClass(PageRequest.class);
         verify(complaintRepository).findAllForSuperAdmin(eq(null), eq(null), request.capture());
         assertEquals(Sort.Direction.DESC, request.getValue().getSort().getOrderFor("createdAt").getDirection());

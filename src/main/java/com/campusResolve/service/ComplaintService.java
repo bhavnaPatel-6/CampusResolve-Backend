@@ -11,6 +11,7 @@ import com.campusResolve.dto.PageResponse;
 import com.campusResolve.dto.SharedComplaintResponse;
 import com.campusResolve.dto.ComplaintProgressResponse;
 import com.campusResolve.dto.ComplaintProgressStepResponse;
+import com.campusResolve.dto.SuperAdminComplaintResponse;
 import com.campusResolve.entity.*;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.ComplaintStatus;
@@ -516,8 +517,8 @@ public class ComplaintService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<ComplaintResponse> allForSuperAdmin(AuthUser auth, ComplaintStatus status,
-                                                            Priority priority, int page, int size) {
+    public PageResponse<SuperAdminComplaintResponse> allForSuperAdmin(
+            AuthUser auth, ComplaintStatus status, Priority priority, int page, int size) {
         if (auth.role() != Role.SUPER_ADMIN) {
             throw AppException.forbidden("SUPER_ADMIN_REQUIRED",
                     "Super Admin access is required");
@@ -527,7 +528,7 @@ public class ComplaintService {
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<Complaint> complaints = complaintRepository.findAllForSuperAdmin(
                 status, priority, newestFirst);
-        return PageResponse.from(complaints, ComplaintResponse::from);
+        return PageResponse.from(complaints, SuperAdminComplaintResponse::from);
     }
 
     @Transactional(readOnly = true)

@@ -35,7 +35,7 @@ public class SuperAdminController {
     }
 
     @GetMapping("/complaints")
-    public ApiResponse<PageResponse<ComplaintResponse>> complaints(
+    public ApiResponse<PageResponse<SuperAdminComplaintResponse>> complaints(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) ComplaintStatus status,

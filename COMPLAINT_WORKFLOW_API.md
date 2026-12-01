@@ -11,7 +11,10 @@ Requires a Super Admin access token. Returns complaints across all departments
 and statuses, ordered newest first. Optional `status` and `priority` query
 parameters filter the results. Each item includes `assigneeId` and
 `assigneeName`; both are `null` when the complaint is unassigned. The response
-uses the standard paginated `items`, `page`, `size`, `totalElements`,
+also includes a `complainant` object containing the submitter's `id`, `name`,
+and `email`. This identifying information is only returned by this
+Super-Admin-only endpoint. The response uses the standard paginated
+`items`, `page`, `size`, `totalElements`,
 `totalPages`, `first`, and `last` fields.
 
 ## Status, ETA, and photos
