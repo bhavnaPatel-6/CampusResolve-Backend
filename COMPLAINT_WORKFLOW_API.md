@@ -40,6 +40,9 @@ and `email`. This identifying information is only returned by this
 Super-Admin-only endpoint. The response uses the standard paginated
 `items`, `page`, `size`, `totalElements`,
 `totalPages`, `first`, and `last` fields.
+The nested `complaint` includes both `assigneeId` and `assigneeName`; the
+`complainant` object includes `id`, `name`, and `email`, so the dashboard can
+display human-readable names instead of IDs alone.
 
 The analytics endpoint `GET /super-admin/analytics?departmentId=12&startDate=2026-01-01&endDate=2026-12-01`
 accepts the same optional `departmentId`. When supplied, total/status/priority/
@@ -51,6 +54,8 @@ remain institution-wide and include the per-department breach breakdown.
 
 | Method and route | Access | Purpose |
 |---|---|---|
+| `GET /complaints/{trackingId}` | Complaint viewer | Returns complaint details, including current assignee name/ID and department name/ID. |
+| `GET /complaints/{trackingId}/timeline` | Complaint viewer | Shows status history; forwarding entries identify the recipient by name and role, and department transfers show source/destination department names and new assignee when available. |
 | `GET /complaints/{trackingId}/progress` | Complaint viewer | Returns the current status, visual progress steps, and expected resolution timestamp. |
 | `GET /public/status` | Public | Returns institution totals and campus aggregates without complaint or reporter details. |
 | `GET /complaints/{complaintId}/attachments` | Complaint viewer | Lists attachments for a complaint the caller can view. |

@@ -144,7 +144,7 @@ public class ComplaintService {
             complaint.setStatus(ComplaintStatus.ASSIGNED);
             historyRepository.save(new ComplaintStatusHistory(
                     complaint, ComplaintStatus.SUBMITTED, ComplaintStatus.ASSIGNED,
-                    null, "Automatically assigned to supervisor " + supervisor.getId()));
+                    null, "Automatically assigned to supervisor " + supervisor.getName()));
         }
 
         return ComplaintResponse.from(complaint);
@@ -297,7 +297,7 @@ public class ComplaintService {
         String details = (note == null || note.isBlank()) ? "" : ": " + note.trim();
         historyRepository.save(new ComplaintStatusHistory(
                 complaint, oldStatus, complaint.getStatus(), userFor(auth),
-                "Complaint forwarded to " + target.getRole() + " " + target.getId() + details));
+                "Complaint forwarded to " + target.getName() + " (" + target.getRole() + ")" + details));
         return ComplaintResponse.from(complaint);
     }
 
@@ -500,7 +500,7 @@ public class ComplaintService {
         if (supervisor != null) {
             historyRepository.save(new ComplaintStatusHistory(
                     complaint, ComplaintStatus.REOPENED, ComplaintStatus.REOPENED,
-                    null, "Reassigned to supervisor " + supervisor.getId()));
+                    null, "Reassigned to supervisor " + supervisor.getName()));
         }
         return ComplaintResponse.from(complaint);
     }

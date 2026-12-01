@@ -286,6 +286,9 @@ public class ComplaintWorkflowService {
         complaint.setStatus(newSupervisor == null ? ComplaintStatus.SUBMITTED : ComplaintStatus.ASSIGNED);
         historyRepository.save(new ComplaintStatusHistory(complaint, old, complaint.getStatus(), userFor(auth),
                 "Transferred from " + previous.getName() + " to " + target.getName()
+                        + (newSupervisor == null
+                        ? "; no eligible Supervisor available"
+                        : "; assigned to " + newSupervisor.getName())
                         + "; category preserved; reason: " + request.reason().trim()));
         if (newSupervisor != null) {
             notify(newSupervisor, complaint, "DEPARTMENT_TRANSFER_" + complaint.getId(),

@@ -25,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -267,6 +268,37 @@ class CampusResolveApplicationTests {
 				.andExpect(jsonPath("$.data.totalComplaints").value(1))
 				.andExpect(jsonPath("$.data.departmentBreaches.length()").value(1))
 				.andExpect(jsonPath("$.data.departmentBreaches[0].departmentId").value(departmentId));
+	}
+
+	@Test
+	void complainantTimelineShowsForwardedAssigneeByName() throws Exception {
+		Complaint complaint = assignedTestComplaint("forward-name");
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		User target = new User("Forward Target " + suffix, "forward-target-" + suffix + "@campus.test",
+				passwordEncoder.encode("ForwardPassword@123"), Role.SUPERVISOR);
+		target.setDepartment(complaint.getDepartment());
+		target = userRepository.save(target);
+
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/forward")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"assigneeId\":" + target.getId() + ",\"note\":\"Forwarded for review\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.assigneeId").value(target.getId()))
+				.andExpect(jsonPath("$.data.assigneeName").value(target.getName()));
+
+		String studentToken = login("student@campus.test", "accessToken");
+		String timeline = mockMvc.perform(get("/api/v1/complaints/" + complaint.getTrackingId() + "/timeline")
+						.header("Authorization", "Bearer " + studentToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[0].note")
+						.value("Complaint forwarded to " + target.getName()
+								+ " (SUPERVISOR): Forwarded for review"))
+				.andReturn()
+				.getResponse()
+				.getContentAsString();
+		assertTrue(timeline.contains(target.getName()));
 	}
 
 	@Test
