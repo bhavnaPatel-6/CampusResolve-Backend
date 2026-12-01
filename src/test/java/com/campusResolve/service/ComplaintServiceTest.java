@@ -384,12 +384,13 @@ class ComplaintServiceTest {
         resolved.setTrackingId("CMP-2026-000009");
         resolved.setStatus(ComplaintStatus.RESOLVED);
         resolved.setAssignedSupervisor(supervisor);
-        when(complaintRepository.findAllForSuperAdmin(eq(null), eq(null), any(PageRequest.class)))
+        when(complaintRepository.findAllForSuperAdmin(
+                eq(null), eq(null), eq(null), any(PageRequest.class)))
                 .thenReturn(new PageImpl<>(List.of(resolved), PageRequest.of(0, 20), 1));
 
         PageResponse<com.campusResolve.dto.SuperAdminComplaintResponse> page = complaintService.allForSuperAdmin(
                 new AuthUser(3L, "admin@example.test", Role.SUPER_ADMIN),
-                null, null, 0, 20);
+                null, null, null, 0, 20);
 
         assertEquals(1, page.totalElements());
         assertEquals(ComplaintStatus.RESOLVED, page.items().get(0).complaint().status());
@@ -397,7 +398,8 @@ class ComplaintServiceTest {
         assertEquals("Student", page.items().get(0).complainant().name());
         assertEquals("student@example.test", page.items().get(0).complainant().email());
         ArgumentCaptor<PageRequest> request = ArgumentCaptor.forClass(PageRequest.class);
-        verify(complaintRepository).findAllForSuperAdmin(eq(null), eq(null), request.capture());
+        verify(complaintRepository).findAllForSuperAdmin(
+                eq(null), eq(null), eq(null), request.capture());
         assertEquals(Sort.Direction.DESC, request.getValue().getSort().getOrderFor("createdAt").getDirection());
     }
 
@@ -405,7 +407,7 @@ class ComplaintServiceTest {
     void nonSuperAdminCannotReadAllComplaintsDashboard() {
         assertThrows(AppException.class, () -> complaintService.allForSuperAdmin(
                 new AuthUser(7L, "admin@example.test", Role.ADMIN),
-                null, null, 0, 20));
+                null, null, null, 0, 20));
         verifyNoInteractions(complaintRepository);
     }
 

@@ -5,12 +5,15 @@ import com.campusResolve.dto.AuthResponse;
 import com.campusResolve.dto.ChangePasswordRequest;
 import com.campusResolve.dto.LoginRequest;
 import com.campusResolve.dto.RefreshRequest;
+import com.campusResolve.dto.StudentProfileUpdateRequest;
 import com.campusResolve.dto.UserResponse;
 import com.campusResolve.entity.RefreshToken;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.AccountStatus;
+import com.campusResolve.enums.Role;
 import com.campusResolve.repository.RefreshTokenRepository;
 import com.campusResolve.repository.UserRepository;
+import com.campusResolve.security.AuthUser;
 import com.campusResolve.security.JWTService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -89,10 +92,24 @@ public class AuthService {
         refreshTokenRepository.revokeAllForUser(userId, Instant.now());
     }
 
+    @Transactional(readOnly = true)
     public UserResponse me(Long userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "User not found"));
         return UserResponse.from(user);
+    }
+
+    @Transactional
+    public UserResponse updateStudentProfile(AuthUser auth, StudentProfileUpdateRequest request) {
+        if (auth.role() != Role.USER) {
+            throw AppException.forbidden("PROFILE_UPDATE_NOT_ALLOWED",
+                    "Only students can update branch and year in their profile");
+        }
+        User user = userRepository.findById(auth.id())
+                .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "User not found"));
+        user.setBranch(request.branch().trim());
+        user.setYearOfStudy(request.yearOfStudy().trim());
+        return UserResponse.from(userRepository.save(user));
     }
 
     private AuthResponse createAuthResponse(User user, Instant now) {

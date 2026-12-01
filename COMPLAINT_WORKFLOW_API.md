@@ -3,19 +3,49 @@
 All routes are prefixed with `/api/v1`. Authenticated routes require a bearer
 access token; roles are listed per route.
 
+## Logged-in user profile
+
+`GET /auth/me`
+
+Requires the logged-in user's bearer access token. Returns the same profile
+fields included as `user` in the login response: `id`, `name`, `email`,
+`collegeId`, `branch`, `yearOfStudy`, `role`, `campusId`, `campusName`, `departmentId`,
+`departmentName`, `availableForAssignment`, `accountStatus`, and
+`emailVerified`. Department fields are `null` when no department is assigned;
+`availableForAssignment` is populated for Supervisors and `null` for other
+roles. Passwords and password hashes are never returned.
+
+Students can set or update their academic branch and year label using
+`PUT /auth/profile` with `{"branch":"Computer Science","yearOfStudy":"Second Year"}`.
+This route is only available to the logged-in student; `yearOfStudy` is a text
+label such as `First Year` or `Second Year`. `branch` is the student's academic
+program/branch, not the complaint-routing department.
+
+The `collegeId` field can be null because current student-import and user
+management APIs do not set it. Accounts need a department assignment to show a
+Supervisor's department here.
+
 ## Super Admin all-complaints dashboard
 
-`GET /super-admin/complaints?page=0&size=20`
+`GET /super-admin/complaints?page=0&size=20&departmentId=12`
 
 Requires a Super Admin access token. Returns complaints across all departments
 and statuses, ordered newest first. Optional `status` and `priority` query
-parameters filter the results. Each item includes `assigneeId` and
-`assigneeName`; both are `null` when the complaint is unassigned. The response
+parameters (`status`, `priority`, and `departmentId`) filter the results.
+`GET /super-admin/departments` returns department IDs for the filter. Each
+item includes `assigneeId` and `assigneeName`; both are `null` when the
+complaint is unassigned. The response
 also includes a `complainant` object containing the submitter's `id`, `name`,
 and `email`. This identifying information is only returned by this
 Super-Admin-only endpoint. The response uses the standard paginated
 `items`, `page`, `size`, `totalElements`,
 `totalPages`, `first`, and `last` fields.
+
+The analytics endpoint `GET /super-admin/analytics?departmentId=12&startDate=2026-01-01&endDate=2026-12-01`
+accepts the same optional `departmentId`. When supplied, total/status/priority/
+category counts, SLA breach metrics, monthly trends, review counts, and
+misuse-confirmation counts are limited to that department. Without it, results
+remain institution-wide and include the per-department breach breakdown.
 
 ## Status, ETA, and photos
 

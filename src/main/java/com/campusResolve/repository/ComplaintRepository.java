@@ -117,31 +117,37 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
             select new com.campusResolve.dto.ComplaintStatusCountResponse(c.status, count(c))
             from Complaint c
             where c.createdAt >= :from and c.createdAt < :until
+              and (:departmentId is null or c.department.id = :departmentId)
             group by c.status
             order by c.status
             """)
     List<ComplaintStatusCountResponse> countCreatedByStatus(@Param("from") Instant from,
-                                                             @Param("until") Instant until);
+                                                             @Param("until") Instant until,
+                                                             @Param("departmentId") Long departmentId);
 
     @Query("""
             select new com.campusResolve.dto.ComplaintPriorityCountResponse(c.priority, count(c))
             from Complaint c
             where c.createdAt >= :from and c.createdAt < :until
+              and (:departmentId is null or c.department.id = :departmentId)
             group by c.priority
             order by c.priority
             """)
     List<ComplaintPriorityCountResponse> countCreatedByPriority(@Param("from") Instant from,
-                                                                @Param("until") Instant until);
+                                                                @Param("until") Instant until,
+                                                                @Param("departmentId") Long departmentId);
 
     @Query("""
             select new com.campusResolve.dto.AnalyticsCountResponse(c.category.name, count(c))
             from Complaint c
             where c.createdAt >= :from and c.createdAt < :until
+              and (:departmentId is null or c.department.id = :departmentId)
             group by c.category.id, c.category.name
             order by c.category.name
             """)
     List<AnalyticsCountResponse> countCreatedByCategory(@Param("from") Instant from,
-                                                        @Param("until") Instant until);
+                                                        @Param("until") Instant until,
+                                                        @Param("departmentId") Long departmentId);
 
     @Query("""
             select new com.campusResolve.dto.DepartmentBreachAggregate(
@@ -151,10 +157,12 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
                 sum(case when c.responseBreached = true or c.resolutionBreached = true then 1 else 0 end))
             from Complaint c
             where c.createdAt >= :from and c.createdAt < :until
+              and (:departmentId is null or c.department.id = :departmentId)
             group by c.department.id, c.department.name
             """)
     List<DepartmentBreachAggregate> departmentBreachAggregates(@Param("from") Instant from,
-                                                               @Param("until") Instant until);
+                                                               @Param("until") Instant until,
+                                                               @Param("departmentId") Long departmentId);
 
     @Query("""
             select new com.campusResolve.dto.MonthlyComplaintAggregate(
@@ -163,17 +171,21 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
                 sum(case when c.resolutionBreached = true then 1 else 0 end))
             from Complaint c
             where c.createdAt >= :from and c.createdAt < :until
+              and (:departmentId is null or c.department.id = :departmentId)
             group by function('year', c.createdAt), function('month', c.createdAt)
             order by function('year', c.createdAt), function('month', c.createdAt)
             """)
     List<MonthlyComplaintAggregate> monthlyComplaintAggregates(@Param("from") Instant from,
-                                                               @Param("until") Instant until);
+                                                               @Param("until") Instant until,
+                                                               @Param("departmentId") Long departmentId);
 
     @Query("""
             select count(c) from Complaint c
             where c.intentionalMisuseConfirmedAt >= :from and c.intentionalMisuseConfirmedAt < :until
+              and (:departmentId is null or c.department.id = :departmentId)
             """)
-    long countConfirmedMisuseBetween(@Param("from") Instant from, @Param("until") Instant until);
+    long countConfirmedMisuseBetween(@Param("from") Instant from, @Param("until") Instant until,
+                                     @Param("departmentId") Long departmentId);
 
     @Query("""
             select c from Complaint c
@@ -364,10 +376,12 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
             select c from Complaint c
             where (:status is null or c.status = :status)
               and (:priority is null or c.priority = :priority)
+              and (:departmentId is null or c.department.id = :departmentId)
             order by c.createdAt desc
             """)
     Page<Complaint> findAllForSuperAdmin(@Param("status") ComplaintStatus status,
                                          @Param("priority") Priority priority,
+                                         @Param("departmentId") Long departmentId,
                                          Pageable pageable);
 
     @Query("""

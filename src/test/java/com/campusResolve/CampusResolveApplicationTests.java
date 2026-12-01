@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -71,8 +72,91 @@ class CampusResolveApplicationTests {
 	@Autowired
 	private JWTService jwtService;
 
+	@Autowired
+	private PasswordEncoder passwordEncoder;
+
 	@Test
 	void contextLoads() {
+	}
+
+	@Test
+	void loggedInProfilesIncludeStudentCampusAndSupervisorDepartment() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		Department department = departmentRepository.save(new Department(
+				"Profile Department " + suffix, "P" + suffix.toUpperCase(), false));
+		Location campus = locationRepository.save(new Location(
+				"Profile Campus " + suffix, LocationType.CAMPUS, null));
+		String password = "ProfilePassword@123";
+
+		String studentEmail = "profile-student-" + suffix + "@campus.test";
+		User student = new User("Profile Student", studentEmail,
+				passwordEncoder.encode(password), Role.USER);
+		student.setCollegeId("S-" + suffix);
+		student.setCampus(campus);
+		userRepository.save(student);
+
+		String supervisorEmail = "profile-supervisor-" + suffix + "@campus.test";
+		User supervisor = new User("Profile Supervisor", supervisorEmail,
+				passwordEncoder.encode(password), Role.SUPERVISOR);
+		supervisor.setCampus(campus);
+		supervisor.setDepartment(department);
+		userRepository.save(supervisor);
+
+		String studentToken = login(studentEmail, password, "accessToken");
+		mockMvc.perform(get("/api/v1/auth/me")
+						.header("Authorization", "Bearer " + studentToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.name").value("Profile Student"))
+				.andExpect(jsonPath("$.data.collegeId").value(student.getCollegeId()))
+				.andExpect(jsonPath("$.data.campusId").value(campus.getId()))
+				.andExpect(jsonPath("$.data.campusName").value(campus.getName()))
+				.andExpect(jsonPath("$.data.departmentId")
+						.value(org.hamcrest.Matchers.nullValue()));
+
+		mockMvc.perform(put("/api/v1/auth/profile")
+						.header("Authorization", "Bearer " + studentToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"branch\":\"Computer Science\",\"yearOfStudy\":\"Second Year\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.branch").value("Computer Science"))
+				.andExpect(jsonPath("$.data.yearOfStudy").value("Second Year"));
+
+		mockMvc.perform(get("/api/v1/auth/me")
+						.header("Authorization", "Bearer " + studentToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.branch").value("Computer Science"))
+				.andExpect(jsonPath("$.data.yearOfStudy").value("Second Year"));
+
+		mockMvc.perform(post("/api/v1/auth/login")
+						.contentType(APPLICATION_JSON)
+						.content("{\"email\":\"" + studentEmail
+								+ "\",\"password\":\"" + password + "\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.user.branch").value("Computer Science"))
+				.andExpect(jsonPath("$.data.user.yearOfStudy").value("Second Year"));
+
+		mockMvc.perform(post("/api/v1/auth/login")
+						.contentType(APPLICATION_JSON)
+						.content("{\"email\":\"" + supervisorEmail
+								+ "\",\"password\":\"" + password + "\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.user.departmentId").value(department.getId()))
+				.andExpect(jsonPath("$.data.user.departmentName").value(department.getName()));
+
+		String supervisorToken = login(supervisorEmail, password, "accessToken");
+		mockMvc.perform(get("/api/v1/auth/me")
+						.header("Authorization", "Bearer " + supervisorToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.role").value("SUPERVISOR"))
+				.andExpect(jsonPath("$.data.departmentId").value(department.getId()))
+				.andExpect(jsonPath("$.data.departmentName").value(department.getName()))
+				.andExpect(jsonPath("$.data.availableForAssignment").value(true));
+
+		mockMvc.perform(put("/api/v1/auth/profile")
+						.header("Authorization", "Bearer " + supervisorToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"branch\":\"Computer Science\",\"yearOfStudy\":\"Second Year\"}"))
+				.andExpect(status().isForbidden());
 	}
 
 	@Test
@@ -158,6 +242,31 @@ class CampusResolveApplicationTests {
 						.param("startDate", today.toString())
 						.param("endDate", today.minusDays(1).toString()))
 				.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void superAdminCanFilterComplaintsAndAnalyticsByDepartment() throws Exception {
+		Complaint complaint = assignedTestComplaint("department-filter");
+		Long departmentId = complaint.getDepartment().getId();
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(get("/api/v1/super-admin/complaints")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.param("departmentId", departmentId.toString()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.totalElements").value(1))
+				.andExpect(jsonPath("$.data.items[0].complaint.trackingId")
+						.value(complaint.getTrackingId()))
+				.andExpect(jsonPath("$.data.items[0].complaint.assigneeName").value("Test Supervisor"))
+				.andExpect(jsonPath("$.data.items[0].complainant.name").value("Test Student"));
+
+		mockMvc.perform(get("/api/v1/super-admin/analytics")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.param("departmentId", departmentId.toString()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.totalComplaints").value(1))
+				.andExpect(jsonPath("$.data.departmentBreaches.length()").value(1))
+				.andExpect(jsonPath("$.data.departmentBreaches[0].departmentId").value(departmentId));
 	}
 
 	@Test

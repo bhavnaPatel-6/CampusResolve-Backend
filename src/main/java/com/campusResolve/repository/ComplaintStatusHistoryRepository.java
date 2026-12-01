@@ -20,6 +20,18 @@ public interface ComplaintStatusHistoryRepository extends JpaRepository<Complain
     long countByToStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
             ComplaintStatus toStatus, Instant from, Instant until);
 
+    @Query("""
+            select count(h) from ComplaintStatusHistory h
+            where h.toStatus = :toStatus
+              and h.createdAt >= :from and h.createdAt < :until
+              and (:departmentId is null or h.complaint.department.id = :departmentId)
+            """)
+    long countByToStatusAndDateRangeAndDepartment(
+            @Param("toStatus") ComplaintStatus toStatus,
+            @Param("from") Instant from,
+            @Param("until") Instant until,
+            @Param("departmentId") Long departmentId);
+
     @Query("select h from ComplaintStatusHistory h where h.complaint.department.id = :departmentId order by h.createdAt desc")
     Page<ComplaintStatusHistory> findByDepartmentId(@Param("departmentId") Long departmentId, Pageable pageable);
 

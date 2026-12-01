@@ -35,7 +35,8 @@ public class SuperAdminAnalyticsService {
     }
 
     @Transactional(readOnly = true)
-    public SuperAdminAnalyticsResponse getAnalytics(LocalDate requestedStart, LocalDate requestedEnd) {
+    public SuperAdminAnalyticsResponse getAnalytics(LocalDate requestedStart, LocalDate requestedEnd,
+                                                    Long departmentId) {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         LocalDate end = requestedEnd == null ? today : requestedEnd;
         LocalDate start = requestedStart == null ? end.minusMonths(12) : requestedStart;
@@ -46,16 +47,16 @@ public class SuperAdminAnalyticsService {
         Instant from = start.atStartOfDay(ZoneOffset.UTC).toInstant();
         Instant until = end.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
         List<ComplaintStatusCountResponse> statusCounts =
-                complaintRepository.countCreatedByStatus(from, until);
+                complaintRepository.countCreatedByStatus(from, until, departmentId);
         List<ComplaintPriorityCountResponse> priorityCounts =
-                complaintRepository.countCreatedByPriority(from, until).stream()
+                complaintRepository.countCreatedByPriority(from, until, departmentId).stream()
                         .sorted(Comparator.comparingInt(row -> row.priority().ordinal()))
                         .toList();
         List<AnalyticsCountResponse> categoryCounts =
-                complaintRepository.countCreatedByCategory(from, until);
+                complaintRepository.countCreatedByCategory(from, until, departmentId);
 
         List<DepartmentBreachAnalyticsResponse> departmentBreaches =
-                complaintRepository.departmentBreachAggregates(from, until).stream()
+                complaintRepository.departmentBreachAggregates(from, until, departmentId).stream()
                         .map(this::toDepartmentResponse)
                         .sorted(Comparator.comparingLong(
                                         (DepartmentBreachAnalyticsResponse row) -> row.totalBreachedComplaints())
@@ -63,7 +64,7 @@ public class SuperAdminAnalyticsService {
                                 .thenComparing(row -> row.departmentName()))
                         .toList();
         List<MonthlyComplaintTrendResponse> monthlyTrend =
-                complaintRepository.monthlyComplaintAggregates(from, until).stream()
+                complaintRepository.monthlyComplaintAggregates(from, until, departmentId).stream()
                         .map(this::toMonthlyResponse)
                         .toList();
 
@@ -73,11 +74,11 @@ public class SuperAdminAnalyticsService {
                 .mapToLong(row -> row.resolutionBreaches()).sum();
         long totalComplaints = statusCounts.stream().mapToLong(row -> row.count()).sum();
         ReviewAnalyticsResponse reviewMetrics = new ReviewAnalyticsResponse(
-                historyRepository.countByToStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-                        ComplaintStatus.REJECTED, from, until),
-                historyRepository.countByToStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-                        ComplaintStatus.APPEAL_PENDING, from, until),
-                complaintRepository.countConfirmedMisuseBetween(from, until));
+                historyRepository.countByToStatusAndDateRangeAndDepartment(
+                        ComplaintStatus.REJECTED, from, until, departmentId),
+                historyRepository.countByToStatusAndDateRangeAndDepartment(
+                        ComplaintStatus.APPEAL_PENDING, from, until, departmentId),
+                complaintRepository.countConfirmedMisuseBetween(from, until, departmentId));
 
         return new SuperAdminAnalyticsResponse(start, end, totalComplaints, statusCounts, priorityCounts,
                 categoryCounts, responseBreaches, resolutionBreaches, departmentBreaches,

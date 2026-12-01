@@ -518,7 +518,8 @@ public class ComplaintService {
 
     @Transactional(readOnly = true)
     public PageResponse<SuperAdminComplaintResponse> allForSuperAdmin(
-            AuthUser auth, ComplaintStatus status, Priority priority, int page, int size) {
+            AuthUser auth, ComplaintStatus status, Priority priority, Long departmentId,
+            int page, int size) {
         if (auth.role() != Role.SUPER_ADMIN) {
             throw AppException.forbidden("SUPER_ADMIN_REQUIRED",
                     "Super Admin access is required");
@@ -527,7 +528,7 @@ public class ComplaintService {
         PageRequest newestFirst = PageRequest.of(request.getPageNumber(), request.getPageSize(),
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<Complaint> complaints = complaintRepository.findAllForSuperAdmin(
-                status, priority, newestFirst);
+                status, priority, departmentId, newestFirst);
         return PageResponse.from(complaints, SuperAdminComplaintResponse::from);
     }
 

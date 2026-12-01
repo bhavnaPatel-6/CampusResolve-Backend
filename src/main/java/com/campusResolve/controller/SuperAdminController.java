@@ -40,16 +40,18 @@ public class SuperAdminController {
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) ComplaintStatus status,
             @RequestParam(required = false) Priority priority,
+            @RequestParam(required = false) Long departmentId,
             @AuthenticationPrincipal AuthUser auth) {
         return ApiResponse.ok(complaintService.allForSuperAdmin(
-                auth, status, priority, page, size));
+                auth, status, priority, departmentId, page, size));
     }
 
     @GetMapping("/analytics")
     public ApiResponse<SuperAdminAnalyticsResponse> analytics(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
-        return ApiResponse.ok(analyticsService.getAnalytics(startDate, endDate));
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(required = false) Long departmentId) {
+        return ApiResponse.ok(analyticsService.getAnalytics(startDate, endDate, departmentId));
     }
 
     @GetMapping("/users")

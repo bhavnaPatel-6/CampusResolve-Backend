@@ -28,6 +28,12 @@ public class User {
     @Column(unique = true, length = 50)
     private String collegeId;
 
+    @Column(length = 100)
+    private String branch;
+
+    @Column(name = "year_of_study", length = 30)
+    private String yearOfStudy;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private Role role;
@@ -67,6 +73,8 @@ public class User {
     public String getEmail() { return email; }
     public String getPasswordHash() { return passwordHash; }
     public String getCollegeId() { return collegeId; }
+    public String getBranch() { return branch; }
+    public String getYearOfStudy() { return yearOfStudy; }
     public Role getRole() { return role; }
     public Location getCampus() { return campus; }
     public Department getDepartment() { return department; }
@@ -76,6 +84,8 @@ public class User {
     public Instant getCreatedAt() { return createdAt; }
 
     public void setCollegeId(String collegeId) { this.collegeId = collegeId; }
+    public void setBranch(String branch) { this.branch = branch; }
+    public void setYearOfStudy(String yearOfStudy) { this.yearOfStudy = yearOfStudy; }
     public void setCampus(Location campus) { this.campus = campus; }
     public void setDepartment(Department department) { this.department = department; }
     public void setEmailVerified(boolean emailVerified) { this.emailVerified = emailVerified; }
