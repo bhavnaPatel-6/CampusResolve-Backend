@@ -67,7 +67,7 @@ public class CampusPulseService {
                         .map(this::toTrendResponse)
                         .toList();
         long visibleReports = hotspots.stream()
-                .mapToLong(CampusPulseLocationResponse::reportCount)
+                .mapToLong(response -> response.reportCount())
                 .sum();
 
         return new CampusPulseResponse(campus.getId(), campus.getName(), from, until,

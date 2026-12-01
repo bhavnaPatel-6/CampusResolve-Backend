@@ -4,6 +4,7 @@ import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import jakarta.persistence.*;
 
+import java.time.Duration;
 import java.time.Instant;
 
 @Entity
@@ -81,6 +82,7 @@ public class Complaint {
     private Instant firstResponseAt;
     private Instant resolvedAt;
     private Instant closedAt;
+    private Long resolutionMinutes;
 
     private boolean responseBreached;
     private boolean resolutionBreached;
@@ -89,6 +91,7 @@ public class Complaint {
     private boolean resolutionWarned75;
     private boolean resolutionWarned90;
     private boolean priorityEscalated;
+    private boolean secondLevelEscalated;
     private int reopenCount;
     @Column(name = "rejection_appeal_used", nullable = false, columnDefinition = "boolean default false")
     private boolean rejectionAppealUsed;
@@ -145,6 +148,7 @@ public class Complaint {
     public Instant getFirstResponseAt() { return firstResponseAt; }
     public Instant getResolvedAt() { return resolvedAt; }
     public Instant getClosedAt() { return closedAt; }
+    public Long getResolutionMinutes() { return resolutionMinutes; }
     public boolean isResponseBreached() { return responseBreached; }
     public boolean isResolutionBreached() { return resolutionBreached; }
     public boolean isResponseWarned75() { return responseWarned75; }
@@ -152,9 +156,11 @@ public class Complaint {
     public boolean isResolutionWarned75() { return resolutionWarned75; }
     public boolean isResolutionWarned90() { return resolutionWarned90; }
     public boolean isPriorityEscalated() { return priorityEscalated; }
+    public boolean isSecondLevelEscalated() { return secondLevelEscalated; }
     public int getReopenCount() { return reopenCount; }
     public boolean isRejectionAppealUsed() { return rejectionAppealUsed; }
     public Instant getCreatedAt() { return createdAt; }
+    public Instant getUpdatedAt() { return updatedAt; }
     public Instant getIntentionalMisuseConfirmedAt() { return intentionalMisuseConfirmedAt; }
 
     public void setTrackingId(String trackingId) { this.trackingId = trackingId; }
@@ -163,8 +169,13 @@ public class Complaint {
     public void setStop(String stop) { this.stop = stop; }
     public void setShared(boolean shared) { this.shared = shared; }
     public void setStatus(ComplaintStatus status) { this.status = status; }
+    public void setDepartment(Department department) { this.department = department; }
     public void setAssignedSupervisor(User assignedSupervisor) { this.assignedSupervisor = assignedSupervisor; }
-    public void setResolvedAt(Instant resolvedAt) { this.resolvedAt = resolvedAt; }
+    public void setResolvedAt(Instant resolvedAt) {
+        this.resolvedAt = resolvedAt;
+        this.resolutionMinutes = resolvedAt == null ? null
+                : Math.max(0, Duration.between(createdAt, resolvedAt).toMinutes());
+    }
     public void setClosedAt(Instant closedAt) { this.closedAt = closedAt; }
     public void incrementReopenCount() { this.reopenCount++; }
     public void markRejectionAppealUsed() { this.rejectionAppealUsed = true; }
@@ -176,6 +187,8 @@ public class Complaint {
         this.intentionalMisuseConfirmedAt = null;
     }
     public void setPriority(Priority priority) { this.priority = priority; }
+    public void setResponseDueAt(Instant responseDueAt) { this.responseDueAt = responseDueAt; }
+    public void setResolutionDueAt(Instant resolutionDueAt) { this.resolutionDueAt = resolutionDueAt; }
     public void markResponseBreached() { this.responseBreached = true; }
     public void markResolutionBreached() { this.resolutionBreached = true; }
     public void markResponseWarned75() { this.responseWarned75 = true; }
@@ -183,4 +196,5 @@ public class Complaint {
     public void markResolutionWarned75() { this.resolutionWarned75 = true; }
     public void markResolutionWarned90() { this.resolutionWarned90 = true; }
     public void markPriorityEscalated() { this.priorityEscalated = true; }
+    public void markSecondLevelEscalated() { this.secondLevelEscalated = true; }
 }

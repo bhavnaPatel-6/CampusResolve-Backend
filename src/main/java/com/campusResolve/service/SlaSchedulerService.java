@@ -38,17 +38,20 @@ public class SlaSchedulerService {
     private final InAppNotificationRepository notificationRepository;
     private final EscalationRuleRepository escalationRuleRepository;
     private final UserRepository userRepository;
+    private final BusinessHoursService businessHoursService;
 
     public SlaSchedulerService(ComplaintRepository complaintRepository,
                                ComplaintStatusHistoryRepository historyRepository,
                                InAppNotificationRepository notificationRepository,
                                EscalationRuleRepository escalationRuleRepository,
-                               UserRepository userRepository) {
+                               UserRepository userRepository,
+                               BusinessHoursService businessHoursService) {
         this.complaintRepository = complaintRepository;
         this.historyRepository = historyRepository;
         this.notificationRepository = notificationRepository;
         this.escalationRuleRepository = escalationRuleRepository;
         this.userRepository = userRepository;
+        this.businessHoursService = businessHoursService;
     }
 
     @Scheduled(fixedDelayString = "${app.sla.scheduler-delay-ms:60000}")
@@ -62,6 +65,11 @@ public class SlaSchedulerService {
         for (Complaint complaint : complaintRepository.findByStatusIn(OPEN_STATUSES)) {
             processResponseDeadline(complaint, now);
             processResolutionDeadline(complaint, now);
+            processWaitingForUserReminder(complaint, now);
+            processSecondLevelEscalation(complaint, now);
+        }
+        for (Complaint complaint : complaintRepository.findByStatusIn(List.of(ComplaintStatus.RESOLVED))) {
+            processAutoClose(complaint, now);
         }
     }
 
@@ -72,12 +80,13 @@ public class SlaSchedulerService {
 
         Instant start = complaint.getCreatedAt();
         Instant due = complaint.getResponseDueAt();
-        if (!complaint.isResponseWarned75() && reachedFraction(start, due, now, 0.75)) {
+        Long campusId = campusId(complaint);
+        if (!complaint.isResponseWarned75() && reachedFraction(start, due, now, 0.75, campusId)) {
             complaint.markResponseWarned75();
             notifyParticipants(complaint, "RESPONSE_75", "Response deadline approaching",
                     "The first-response SLA for complaint " + complaint.getTrackingId() + " is 75% elapsed.");
         }
-        if (!complaint.isResponseWarned90() && reachedFraction(start, due, now, 0.90)) {
+        if (!complaint.isResponseWarned90() && reachedFraction(start, due, now, 0.90, campusId)) {
             complaint.markResponseWarned90();
             notifyParticipants(complaint, "RESPONSE_90", "Response deadline near",
                     "The first-response SLA for complaint " + complaint.getTrackingId() + " is 90% elapsed.");
@@ -97,12 +106,13 @@ public class SlaSchedulerService {
 
         Instant start = complaint.getCreatedAt();
         Instant due = complaint.getResolutionDueAt();
-        if (!complaint.isResolutionWarned75() && reachedFraction(start, due, now, 0.75)) {
+        Long campusId = campusId(complaint);
+        if (!complaint.isResolutionWarned75() && reachedFraction(start, due, now, 0.75, campusId)) {
             complaint.markResolutionWarned75();
             notifyParticipants(complaint, "RESOLUTION_75", "Resolution deadline approaching",
                     "The resolution SLA for complaint " + complaint.getTrackingId() + " is 75% elapsed.");
         }
-        if (!complaint.isResolutionWarned90() && reachedFraction(start, due, now, 0.90)) {
+        if (!complaint.isResolutionWarned90() && reachedFraction(start, due, now, 0.90, campusId)) {
             complaint.markResolutionWarned90();
             notifyParticipants(complaint, "RESOLUTION_90", "Resolution deadline near",
                     "The resolution SLA for complaint " + complaint.getTrackingId() + " is 90% elapsed.");
@@ -115,13 +125,66 @@ public class SlaSchedulerService {
         }
     }
 
-    private boolean reachedFraction(Instant start, Instant due, Instant now, double fraction) {
-        long totalMillis = Duration.between(start, due).toMillis();
-        if (totalMillis <= 0) {
+    private boolean reachedFraction(Instant start, Instant due, Instant now,
+                                    double fraction, Long campusId) {
+        long totalWorkingMinutes = businessHoursService.workingMinutesBetween(start, due, campusId);
+        if (totalWorkingMinutes <= 0) {
             return !now.isBefore(due);
         }
-        Instant threshold = start.plusMillis((long) (totalMillis * fraction));
+        long elapsedWorkingMinutes = (long) (totalWorkingMinutes * fraction);
+        Instant threshold = businessHoursService.addWorkingMinutes(start, elapsedWorkingMinutes, campusId);
         return !now.isBefore(threshold);
+    }
+
+    private void processWaitingForUserReminder(Complaint complaint, Instant now) {
+        if (complaint.getStatus() != ComplaintStatus.WAITING_FOR_USER) {
+            return;
+        }
+        historyRepository.findTopByComplaintIdAndToStatusOrderByCreatedAtDesc(
+                        complaint.getId(), ComplaintStatus.WAITING_FOR_USER)
+                .filter(event -> !now.isBefore(event.getCreatedAt().plus(Duration.ofHours(48))))
+                .ifPresent(event -> notifyParticipants(complaint,
+                        "WAITING_USER_48H_" + event.getId(),
+                        "Information requested", "Please provide the requested information for complaint "
+                                + complaint.getTrackingId() + "."));
+    }
+
+    private void processAutoClose(Complaint complaint, Instant now) {
+        Instant resolvedAt = complaint.getResolvedAt();
+        if (resolvedAt == null || now.isBefore(resolvedAt.plus(Duration.ofDays(7)))) {
+            return;
+        }
+        complaint.setStatus(ComplaintStatus.CLOSED);
+        complaint.setClosedAt(now);
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED, null,
+                "Automatically closed after 7 days without complainant confirmation"));
+        notifyParticipants(complaint, "AUTO_CLOSED_7D", "Complaint automatically closed",
+                "Complaint " + complaint.getTrackingId() + " was closed after 7 days without confirmation.");
+    }
+
+    private void processSecondLevelEscalation(Complaint complaint, Instant now) {
+        if (!complaint.isResolutionBreached() || complaint.isSecondLevelEscalated()
+                || now.isBefore(complaint.getResolutionDueAt().plus(Duration.ofHours(24)))) {
+            return;
+        }
+        complaint.markSecondLevelEscalated();
+        historyRepository.save(new ComplaintStatusHistory(
+                complaint, complaint.getStatus(), complaint.getStatus(), null,
+                "Second-level escalation sent 24 hours after resolution SLA deadline"));
+        String eventKey = "SECOND_LEVEL_ESCALATION";
+        String message = "Complaint " + complaint.getTrackingId()
+                + " is 24 hours beyond its resolution deadline and requires higher-authority review.";
+        userRepository.findByRoleInAndAccountStatus(List.of(Role.ADMIN, Role.SUPER_ADMIN), AccountStatus.ACTIVE)
+                .stream()
+                .filter(admin -> canReviewAlertsFor(complaint, admin))
+                .forEach(admin -> addNotification(admin, complaint, eventKey,
+                        "Second-level complaint escalation", message));
+    }
+
+    private Long campusId(Complaint complaint) {
+        return complaint.getSubmittedBy().getCampus() == null
+                ? null : complaint.getSubmittedBy().getCampus().getId();
     }
 
     private void escalateOnce(Complaint complaint, String reason) {

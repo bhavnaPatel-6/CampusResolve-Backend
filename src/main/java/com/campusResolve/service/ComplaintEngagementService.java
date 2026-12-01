@@ -70,7 +70,7 @@ public class ComplaintEngagementService {
         requireUserRole(auth);
         User user = findUser(auth.id());
         Category category = categoryRepository.findById(request.categoryId())
-                .filter(Category::isActive)
+            .filter(candidate -> candidate.isActive())
                 .orElseThrow(() -> AppException.badRequest("INVALID_CATEGORY", "Category not found"));
 
         if (request.locationId() != null
@@ -95,7 +95,7 @@ public class ComplaintEngagementService {
                         complaint, keywordOverlap(requestKeywords,
                         keywords(complaint.getTitle() + " " + complaint.getDescription()))))
                 .filter(candidate -> candidate.overlap() >= MIN_KEYWORD_OVERLAP)
-                .sorted(Comparator.comparingDouble(ScoredComplaint::overlap).reversed()
+                .sorted(Comparator.comparingDouble((ScoredComplaint candidate) -> candidate.overlap()).reversed()
                         .thenComparing(candidate -> candidate.complaint().getCreatedAt(),
                                 Comparator.reverseOrder()))
                 .limit(MAX_MATCHES)

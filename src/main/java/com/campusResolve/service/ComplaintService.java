@@ -9,6 +9,8 @@ import com.campusResolve.dto.UserResponse;
 import com.campusResolve.dto.WorkloadResponse;
 import com.campusResolve.dto.PageResponse;
 import com.campusResolve.dto.SharedComplaintResponse;
+import com.campusResolve.dto.ComplaintProgressResponse;
+import com.campusResolve.dto.ComplaintProgressStepResponse;
 import com.campusResolve.entity.*;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.ComplaintStatus;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -41,6 +44,8 @@ public class ComplaintService {
 
     private final ComplaintRepository complaintRepository;
     private final ComplaintAttachmentRepository attachmentRepository;
+    private final BusinessHoursService businessHoursService;
+    private final ComplaintChecklistService checklistService;
     private final ComplaintStatusHistoryRepository historyRepository;
     private final CategoryRepository categoryRepository;
     private final LocationRepository locationRepository;
@@ -49,6 +54,8 @@ public class ComplaintService {
 
     public ComplaintService(ComplaintRepository complaintRepository,
                             ComplaintAttachmentRepository attachmentRepository,
+                            BusinessHoursService businessHoursService,
+                            ComplaintChecklistService checklistService,
                             ComplaintStatusHistoryRepository historyRepository,
                             CategoryRepository categoryRepository,
                             LocationRepository locationRepository,
@@ -56,6 +63,8 @@ public class ComplaintService {
                             SlaRuleRepository slaRuleRepository) {
         this.complaintRepository = complaintRepository;
         this.attachmentRepository = attachmentRepository;
+        this.businessHoursService = businessHoursService;
+        this.checklistService = checklistService;
         this.historyRepository = historyRepository;
         this.categoryRepository = categoryRepository;
         this.locationRepository = locationRepository;
@@ -105,14 +114,17 @@ public class ComplaintService {
                 request.title().trim(),
                 request.description().trim(),
                 category, department, location, priority, user,
-                now.plus(Duration.ofMinutes(sla.getResponseMinutes())),
-                now.plus(Duration.ofMinutes(sla.getResolutionMinutes())));
+                businessHoursService.addWorkingMinutes(now, sla.getResponseMinutes(),
+                        user.getCampus() == null ? null : user.getCampus().getId()),
+                businessHoursService.addWorkingMinutes(now, sla.getResolutionMinutes(),
+                        user.getCampus() == null ? null : user.getCampus().getId()));
         complaint.setBusNumber(blankToNull(request.busNumber()));
         complaint.setRoute(blankToNull(request.route()));
         complaint.setStop(blankToNull(request.stop()));
         complaint.setShared(request.shared());
 
         complaintRepository.save(complaint);
+        checklistService.initializeForComplaint(complaint);
 
         // Tracking ID: save ke baad id milti hai, usse banate hain (CMP-2026-000123)
         complaint.setTrackingId(String.format("CMP-%d-%06d", Year.now().getValue(), complaint.getId()));
@@ -200,6 +212,41 @@ public class ComplaintService {
         Complaint complaint = findViewable(trackingId, auth);
         return historyRepository.findByComplaintIdOrderByCreatedAtAsc(complaint.getId())
                 .stream().map(TimelineEntryResponse::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public ComplaintProgressResponse progress(String trackingId, AuthUser auth) {
+        Complaint complaint = findViewable(trackingId, auth);
+        List<ComplaintStatusHistory> events =
+                historyRepository.findByComplaintIdOrderByCreatedAtAsc(complaint.getId());
+        java.util.Map<ComplaintStatus, Instant> reached = new java.util.EnumMap<>(ComplaintStatus.class);
+        for (ComplaintStatusHistory event : events) {
+            reached.putIfAbsent(event.getToStatus(), event.getCreatedAt());
+        }
+        ComplaintStatus effective = switch (complaint.getStatus()) {
+            case REOPENED, WAITING_FOR_USER -> ComplaintStatus.IN_PROGRESS;
+            default -> complaint.getStatus();
+        };
+        List<ComplaintStatus> stages = List.of(
+                ComplaintStatus.SUBMITTED, ComplaintStatus.ASSIGNED, ComplaintStatus.IN_PROGRESS,
+                ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED);
+        int currentIndex = stages.indexOf(effective);
+        List<ComplaintProgressStepResponse> steps = stages.stream().map(stage -> {
+            int index = stages.indexOf(stage);
+            return new ComplaintProgressStepResponse(
+                    switch (stage) {
+                        case SUBMITTED -> "Submitted";
+                        case ASSIGNED -> "Assigned";
+                        case IN_PROGRESS -> "In Progress";
+                        case RESOLVED -> "Resolved";
+                        case CLOSED -> "Closed";
+                        default -> stage.name();
+                    },
+                    stage, index < currentIndex || reached.containsKey(stage),
+                    stage == effective, reached.get(stage));
+        }).toList();
+        return new ComplaintProgressResponse(complaint.getTrackingId(), complaint.getStatus(),
+                complaint.getResolutionDueAt(), steps);
     }
 
     @Transactional
@@ -382,25 +429,28 @@ public class ComplaintService {
 
     @Transactional
     public ComplaintResponse resolve(String trackingId, String note, AuthUser auth) {
+        Complaint candidate = findViewable(trackingId, auth);
+        if (candidate.getStatus() != ComplaintStatus.IN_PROGRESS) {
+            throw AppException.conflict("INVALID_STATUS_TRANSITION",
+                    "Only an in-progress complaint can be resolved");
+        }
+        Instant workStartedAt = historyRepository
+                .findTopByComplaintIdAndToStatusOrderByCreatedAtDesc(
+                        candidate.getId(), ComplaintStatus.IN_PROGRESS)
+                .map(history -> history.getCreatedAt())
+                .orElse(null);
+        long evidenceCount = attachmentRepository.countByComplaintIdAndPurposeAndDeletedAtIsNull(
+                candidate.getId(), "COMPLAINT_EVIDENCE");
+        long proofCount = workStartedAt == null ? 0
+                : attachmentRepository.countByComplaintIdAndPurposeAndCreatedAtGreaterThanEqualAndDeletedAtIsNull(
+                        candidate.getId(), "RESOLUTION_PROOF", workStartedAt);
+        if (evidenceCount == 0 || proofCount == 0) {
+            throw AppException.badRequest("BEFORE_AFTER_PHOTOS_REQUIRED",
+                    "Upload a complaint evidence photo and a resolution proof photo before resolving");
+        }
+        checklistService.assertComplete(candidate.getId());
         if (note == null || note.isBlank()) {
-            Complaint candidate = findViewable(trackingId, auth);
-            if (candidate.getStatus() != ComplaintStatus.IN_PROGRESS) {
-                throw AppException.conflict("INVALID_STATUS_TRANSITION",
-                        "Only an in-progress complaint can be resolved");
-            }
-            Instant workStartedAt = historyRepository
-                    .findTopByComplaintIdAndToStatusOrderByCreatedAtDesc(
-                            candidate.getId(), ComplaintStatus.IN_PROGRESS)
-                    .map(ComplaintStatusHistory::getCreatedAt)
-                    .orElse(null);
-            long proofCount = workStartedAt == null ? 0
-                    : attachmentRepository.countByComplaintIdAndPurposeAndCreatedAtGreaterThanEqualAndDeletedAtIsNull(
-                            candidate.getId(), "RESOLUTION_PROOF", workStartedAt);
-            if (proofCount == 0) {
-                throw AppException.badRequest("RESOLUTION_PROOF_REQUIRED",
-                        "Provide a resolution note or upload a resolution proof photo before resolving");
-            }
-            note = "Resolved with a resolution proof photo";
+            note = "Resolved with before-and-after photos";
         }
         Complaint complaint = transitionComplaint(trackingId, ComplaintStatus.RESOLVED,
                 List.of(ComplaintStatus.IN_PROGRESS), note, auth);
@@ -462,6 +512,21 @@ public class ComplaintService {
         Page<Complaint> complaints = complaintRepository.findAdminUnassigned(
                 OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
                 pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> allForSuperAdmin(AuthUser auth, ComplaintStatus status,
+                                                            Priority priority, int page, int size) {
+        if (auth.role() != Role.SUPER_ADMIN) {
+            throw AppException.forbidden("SUPER_ADMIN_REQUIRED",
+                    "Super Admin access is required");
+        }
+        PageRequest request = pageRequest(page, size);
+        PageRequest newestFirst = PageRequest.of(request.getPageNumber(), request.getPageSize(),
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<Complaint> complaints = complaintRepository.findAllForSuperAdmin(
+                status, priority, newestFirst);
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -601,6 +666,25 @@ public class ComplaintService {
     }
 
     @Transactional(readOnly = true)
+    public boolean canViewComplaint(Complaint complaint, AuthUser auth) {
+        return canView(complaint, auth);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean canAdminViewComplaint(Complaint complaint, AuthUser auth) {
+        return (auth.role() == Role.SUPER_ADMIN)
+                || (auth.role() == Role.ADMIN && adminCanView(complaint, auth.id()));
+    }
+
+    @Transactional(readOnly = true)
+    public void requireAdminCanViewComplaint(Complaint complaint, AuthUser auth) {
+        requireAdmin(auth);
+        if (!canAdminViewComplaint(complaint, auth)) {
+            throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
+        }
+    }
+
+    @Transactional(readOnly = true)
     public Complaint findViewable(Long complaintId, AuthUser auth) {
         Complaint complaint = complaintRepository.findById(complaintId)
                 .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
@@ -714,6 +798,7 @@ public class ComplaintService {
     private User leastLoadedSupervisor(Department department) {
         return userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE)
                 .stream()
+                .filter(user -> user.isAvailableForAssignment())
                 .filter(user -> user.getDepartment() == null
                         ? !department.isRestricted()
                         : Objects.equals(user.getDepartment().getId(), department.getId()))

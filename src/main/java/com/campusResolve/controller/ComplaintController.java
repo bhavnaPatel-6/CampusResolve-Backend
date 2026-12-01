@@ -15,6 +15,7 @@ import com.campusResolve.dto.TimelineEntryResponse;
 import com.campusResolve.dto.WorkflowActionRequest;
 import com.campusResolve.dto.PageResponse;
 import com.campusResolve.dto.SharedComplaintResponse;
+import com.campusResolve.dto.ComplaintProgressResponse;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.security.AuthUser;
@@ -88,6 +89,12 @@ public class ComplaintController {
     public ApiResponse<List<TimelineEntryResponse>> timeline(@PathVariable String trackingId,
                                                              @AuthenticationPrincipal AuthUser auth) {
         return ApiResponse.ok(complaintService.timeline(trackingId, auth));
+    }
+
+    @GetMapping("/{trackingId}/progress")
+    public ApiResponse<ComplaintProgressResponse> progress(@PathVariable String trackingId,
+                                                           @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.progress(trackingId, auth));
     }
 
     @PutMapping("/{trackingId}/upvote")

@@ -31,6 +31,77 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
     long countByAssignedSupervisorIdAndStatusNotIn(Long userId, Collection<ComplaintStatus> statuses);
     long countByAssignedSupervisorIdAndStatusIn(Long userId, Collection<ComplaintStatus> statuses);
     List<Complaint> findByStatusIn(Collection<ComplaintStatus> statuses);
+    long countByStatusIn(Collection<ComplaintStatus> statuses);
+    long countBySubmittedByCampusIdAndStatusIn(Long campusId, Collection<ComplaintStatus> statuses);
+    long countBySubmittedByCampusIdIsNullAndStatusIn(Collection<ComplaintStatus> statuses);
+
+    @Query("""
+            select avg(c.resolutionMinutes) from Complaint c
+            where c.resolutionMinutes is not null
+              and c.status in :resolvedStatuses
+              and c.submittedBy.campus.id = :campusId
+            """)
+    Double averageResolutionMinutesByCampus(@Param("campusId") Long campusId,
+                                            @Param("resolvedStatuses") Collection<ComplaintStatus> resolvedStatuses);
+
+    @Query("""
+            select avg(c.resolutionMinutes) from Complaint c
+            where c.resolutionMinutes is not null
+              and c.status in :resolvedStatuses
+              and c.submittedBy.campus is null
+            """)
+    Double averageResolutionMinutesWithoutCampus(
+            @Param("resolvedStatuses") Collection<ComplaintStatus> resolvedStatuses);
+
+    @Query("""
+            select count(c) from Complaint c
+            where c.submittedBy.campus.id = :campusId
+              and c.status in :statuses
+              and c.shared = true and c.department.restricted = false and c.category.restricted = false
+            """)
+    long countPublicByCampusAndStatusIn(@Param("campusId") Long campusId,
+                                        @Param("statuses") Collection<ComplaintStatus> statuses);
+
+    @Query("""
+            select count(c) from Complaint c
+            where c.submittedBy.campus is null
+              and c.status in :statuses
+              and c.shared = true and c.department.restricted = false and c.category.restricted = false
+            """)
+    long countPublicWithoutCampusAndStatusIn(@Param("statuses") Collection<ComplaintStatus> statuses);
+
+    @Query("""
+            select count(c) from Complaint c
+            where c.status in :statuses
+              and c.shared = true and c.department.restricted = false and c.category.restricted = false
+            """)
+    long countPublicByStatusIn(@Param("statuses") Collection<ComplaintStatus> statuses);
+
+    @Query("""
+            select avg(c.resolutionMinutes) from Complaint c
+            where c.submittedBy.campus.id = :campusId
+              and c.status in :resolvedStatuses and c.resolutionMinutes is not null
+              and c.shared = true and c.department.restricted = false and c.category.restricted = false
+            """)
+    Double averagePublicResolutionMinutesByCampus(
+            @Param("campusId") Long campusId,
+            @Param("resolvedStatuses") Collection<ComplaintStatus> resolvedStatuses);
+
+    @Query("""
+            select avg(c.resolutionMinutes) from Complaint c
+            where c.submittedBy.campus is null
+              and c.status in :resolvedStatuses and c.resolutionMinutes is not null
+              and c.shared = true and c.department.restricted = false and c.category.restricted = false
+            """)
+    Double averagePublicResolutionMinutesWithoutCampus(
+            @Param("resolvedStatuses") Collection<ComplaintStatus> resolvedStatuses);
+
+    @Query("""
+            select avg(c.resolutionMinutes) from Complaint c
+            where c.status in :resolvedStatuses and c.resolutionMinutes is not null
+              and c.shared = true and c.department.restricted = false and c.category.restricted = false
+            """)
+    Double averagePublicResolutionMinutes(@Param("resolvedStatuses") Collection<ComplaintStatus> resolvedStatuses);
 
     @Query("""
             select count(c) from Complaint c
@@ -288,6 +359,16 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
                                       @Param("departmentId") Long departmentId,
                                       @Param("superAdmin") boolean superAdmin,
                                       Pageable pageable);
+
+    @Query("""
+            select c from Complaint c
+            where (:status is null or c.status = :status)
+              and (:priority is null or c.priority = :priority)
+            order by c.createdAt desc
+            """)
+    Page<Complaint> findAllForSuperAdmin(@Param("status") ComplaintStatus status,
+                                         @Param("priority") Priority priority,
+                                         Pageable pageable);
 
     @Query("""
             select c from Complaint c

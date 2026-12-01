@@ -46,6 +46,8 @@ public class User {
     private AccountStatus accountStatus = AccountStatus.ACTIVE;
 
     private boolean emailVerified;
+    @Column(name = "available_for_assignment")
+    private Boolean availableForAssignment = true;
 
     @Column(nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
@@ -70,12 +72,16 @@ public class User {
     public Department getDepartment() { return department; }
     public AccountStatus getAccountStatus() { return accountStatus; }
     public boolean isEmailVerified() { return emailVerified; }
+    public boolean isAvailableForAssignment() { return !Boolean.FALSE.equals(availableForAssignment); }
     public Instant getCreatedAt() { return createdAt; }
 
     public void setCollegeId(String collegeId) { this.collegeId = collegeId; }
     public void setCampus(Location campus) { this.campus = campus; }
     public void setDepartment(Department department) { this.department = department; }
     public void setEmailVerified(boolean emailVerified) { this.emailVerified = emailVerified; }
+    public void setAvailableForAssignment(boolean availableForAssignment) {
+        this.availableForAssignment = availableForAssignment;
+    }
     public void setRole(Role role) { this.role = role; }
     public void setName(String name) { this.name = name; }
     public void setEmail(String email) { this.email = email; }

@@ -1,6 +1,7 @@
 package com.campusResolve.service;
 
 import com.campusResolve.common.AppException;
+import com.campusResolve.dto.ComplaintResponse;
 import com.campusResolve.dto.CreateComplaintRequest;
 import com.campusResolve.dto.PageResponse;
 import com.campusResolve.entity.Category;
@@ -15,6 +16,7 @@ import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
 import com.campusResolve.repository.CategoryRepository;
+import com.campusResolve.repository.CampusHolidayRepository;
 import com.campusResolve.repository.ComplaintAttachmentRepository;
 import com.campusResolve.repository.ComplaintRepository;
 import com.campusResolve.repository.ComplaintStatusHistoryRepository;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -67,8 +70,11 @@ class ComplaintServiceTest {
         LocationRepository locationRepository = mock(LocationRepository.class);
         userRepository = mock(UserRepository.class);
         slaRuleRepository = mock(SlaRuleRepository.class);
-        complaintService = new ComplaintService(complaintRepository, attachmentRepository, historyRepository,
-                categoryRepository, locationRepository, userRepository, slaRuleRepository);
+        CampusHolidayRepository holidays = mock(CampusHolidayRepository.class);
+        when(holidays.findByDateBetweenOrderByDateAsc(any(), any())).thenReturn(List.of());
+        complaintService = new ComplaintService(complaintRepository, attachmentRepository,
+                new BusinessHoursService(holidays), mock(ComplaintChecklistService.class),
+                historyRepository, categoryRepository, locationRepository, userRepository, slaRuleRepository);
     }
 
     @Test
@@ -187,6 +193,14 @@ class ComplaintServiceTest {
         when(userRepository.findById(2L)).thenReturn(Optional.of(supervisor));
         when(userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE))
                 .thenReturn(List.of(supervisor));
+        when(historyRepository.findTopByComplaintIdAndToStatusOrderByCreatedAtDesc(
+                eq(complaint.getId()), eq(ComplaintStatus.IN_PROGRESS)))
+                .thenReturn(Optional.of(new ComplaintStatusHistory(
+                        complaint, ComplaintStatus.ASSIGNED, ComplaintStatus.IN_PROGRESS, supervisor, "Started work")));
+        when(attachmentRepository.countByComplaintIdAndPurposeAndDeletedAtIsNull(
+                eq(complaint.getId()), eq("COMPLAINT_EVIDENCE"))).thenReturn(1L);
+        when(attachmentRepository.countByComplaintIdAndPurposeAndCreatedAtGreaterThanEqualAndDeletedAtIsNull(
+                eq(complaint.getId()), eq("RESOLUTION_PROOF"), any(Instant.class))).thenReturn(1L);
 
         AuthUser supervisorAuth = new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR);
         complaintService.startWork("CMP-2026-000001", null, supervisorAuth);
@@ -225,7 +239,7 @@ class ComplaintServiceTest {
     }
 
     @Test
-    void resolvingWithoutANoteRequiresResolutionProofFromCurrentWorkCycle() {
+    void resolvingWithoutBeforeAndAfterPhotosIsRejected() {
         Department department = department();
         Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
         User supervisor = mock(User.class);
@@ -243,7 +257,7 @@ class ComplaintServiceTest {
                 "CMP-2026-RESOLUTION-PROOF", null,
                 new AuthUser(2L, "supervisor@example.test", Role.SUPERVISOR)));
 
-        assertEquals("RESOLUTION_PROOF_REQUIRED", error.getCode());
+        assertEquals("BEFORE_AFTER_PHOTOS_REQUIRED", error.getCode());
     }
 
     @Test
@@ -355,6 +369,42 @@ class ComplaintServiceTest {
         verify(complaintRepository).findSupervisorQueue(
                 eq(7L), anyCollection(), eq(null), eq(null), anyBoolean(), anyBoolean(), anyBoolean(),
                 any(Instant.class), any(Instant.class), any(PageRequest.class));
+    }
+
+    @Test
+    void superAdminAllComplaintsQueueIncludesAllStatusesAndAssigneeName() {
+        Department department = department();
+        Category category = mock(Category.class);
+        when(category.getId()).thenReturn(2L);
+        when(category.getName()).thenReturn("General issue");
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        User supervisor = new User("Supervisor", "supervisor@example.test", "hash", Role.SUPERVISOR);
+        Complaint resolved = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now(), Instant.now());
+        resolved.setTrackingId("CMP-2026-000009");
+        resolved.setStatus(ComplaintStatus.RESOLVED);
+        resolved.setAssignedSupervisor(supervisor);
+        when(complaintRepository.findAllForSuperAdmin(eq(null), eq(null), any(PageRequest.class)))
+                .thenReturn(new PageImpl<>(List.of(resolved), PageRequest.of(0, 20), 1));
+
+        PageResponse<ComplaintResponse> page = complaintService.allForSuperAdmin(
+                new AuthUser(3L, "admin@example.test", Role.SUPER_ADMIN),
+                null, null, 0, 20);
+
+        assertEquals(1, page.totalElements());
+        assertEquals(ComplaintStatus.RESOLVED, page.items().get(0).status());
+        assertEquals("Supervisor", page.items().get(0).assigneeName());
+        ArgumentCaptor<PageRequest> request = ArgumentCaptor.forClass(PageRequest.class);
+        verify(complaintRepository).findAllForSuperAdmin(eq(null), eq(null), request.capture());
+        assertEquals(Sort.Direction.DESC, request.getValue().getSort().getOrderFor("createdAt").getDirection());
+    }
+
+    @Test
+    void nonSuperAdminCannotReadAllComplaintsDashboard() {
+        assertThrows(AppException.class, () -> complaintService.allForSuperAdmin(
+                new AuthUser(7L, "admin@example.test", Role.ADMIN),
+                null, null, 0, 20));
+        verifyNoInteractions(complaintRepository);
     }
 
     @Test

@@ -18,7 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
@@ -58,9 +57,10 @@ public class SuperAdminAnalyticsService {
         List<DepartmentBreachAnalyticsResponse> departmentBreaches =
                 complaintRepository.departmentBreachAggregates(from, until).stream()
                         .map(this::toDepartmentResponse)
-                        .sorted(Comparator.comparingLong(DepartmentBreachAnalyticsResponse::totalBreachedComplaints)
+                        .sorted(Comparator.comparingLong(
+                                        (DepartmentBreachAnalyticsResponse row) -> row.totalBreachedComplaints())
                                 .reversed()
-                                .thenComparing(DepartmentBreachAnalyticsResponse::departmentName))
+                                .thenComparing(row -> row.departmentName()))
                         .toList();
         List<MonthlyComplaintTrendResponse> monthlyTrend =
                 complaintRepository.monthlyComplaintAggregates(from, until).stream()
@@ -68,9 +68,9 @@ public class SuperAdminAnalyticsService {
                         .toList();
 
         long responseBreaches = departmentBreaches.stream()
-                .mapToLong(DepartmentBreachAnalyticsResponse::responseBreaches).sum();
+                .mapToLong(row -> row.responseBreaches()).sum();
         long resolutionBreaches = departmentBreaches.stream()
-                .mapToLong(DepartmentBreachAnalyticsResponse::resolutionBreaches).sum();
+                .mapToLong(row -> row.resolutionBreaches()).sum();
         long totalComplaints = statusCounts.stream().mapToLong(row -> row.count()).sum();
         ReviewAnalyticsResponse reviewMetrics = new ReviewAnalyticsResponse(
                 historyRepository.countByToStatusAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(

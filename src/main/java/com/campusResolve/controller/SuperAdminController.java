@@ -2,8 +2,10 @@ package com.campusResolve.controller;
 
 import com.campusResolve.common.ApiResponse;
 import com.campusResolve.dto.*;
+import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.security.AuthUser;
+import com.campusResolve.service.ComplaintService;
 import com.campusResolve.service.SuperAdminAnalyticsService;
 import com.campusResolve.service.SuperAdminService;
 import jakarta.validation.Valid;
@@ -22,11 +24,25 @@ public class SuperAdminController {
 
     private final SuperAdminService superAdminService;
     private final SuperAdminAnalyticsService analyticsService;
+    private final ComplaintService complaintService;
 
     public SuperAdminController(SuperAdminService superAdminService,
-                                SuperAdminAnalyticsService analyticsService) {
+                                SuperAdminAnalyticsService analyticsService,
+                                ComplaintService complaintService) {
         this.superAdminService = superAdminService;
         this.analyticsService = analyticsService;
+        this.complaintService = complaintService;
+    }
+
+    @GetMapping("/complaints")
+    public ApiResponse<PageResponse<ComplaintResponse>> complaints(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) ComplaintStatus status,
+            @RequestParam(required = false) Priority priority,
+            @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.allForSuperAdmin(
+                auth, status, priority, page, size));
     }
 
     @GetMapping("/analytics")

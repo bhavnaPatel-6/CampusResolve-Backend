@@ -1,0 +1,98 @@
+# Complaint workflow APIs
+
+All routes are prefixed with `/api/v1`. Authenticated routes require a bearer
+access token; roles are listed per route.
+
+## Super Admin all-complaints dashboard
+
+`GET /super-admin/complaints?page=0&size=20`
+
+Requires a Super Admin access token. Returns complaints across all departments
+and statuses, ordered newest first. Optional `status` and `priority` query
+parameters filter the results. Each item includes `assigneeId` and
+`assigneeName`; both are `null` when the complaint is unassigned. The response
+uses the standard paginated `items`, `page`, `size`, `totalElements`,
+`totalPages`, `first`, and `last` fields.
+
+## Status, ETA, and photos
+
+| Method and route | Access | Purpose |
+|---|---|---|
+| `GET /complaints/{trackingId}/progress` | Complaint viewer | Returns the current status, visual progress steps, and expected resolution timestamp. |
+| `GET /public/status` | Public | Returns institution totals and campus aggregates without complaint or reporter details. |
+| `GET /complaints/{complaintId}/attachments` | Complaint viewer | Lists attachments for a complaint the caller can view. |
+| `POST /complaints/{complaintId}/attachments` | Complaint viewer; proof upload is staff-only | Upload multipart field `file`; set `purpose=COMPLAINT_EVIDENCE` for the submitted/before photo or `purpose=RESOLUTION_PROOF` for the after photo. |
+
+The resolution API requires at least one complaint-evidence photo and a
+resolution-proof photo uploaded after the current work cycle begins. The ETA
+is also available as `resolutionDueAt` in complaint details. Campus-level
+public aggregates are hidden until at least three eligible complaints exist
+for that campus. Public totals only include shared complaints in unrestricted
+departments/categories.
+
+## Staff complaint workflows
+
+| Method and route | Access | Purpose |
+|---|---|---|
+| `POST /complaints/{trackingId}/pin` | Supervisor, Admin, Super Admin | Pin a complaint for the current staff user. |
+| `DELETE /complaints/{trackingId}/pin` | Supervisor, Admin, Super Admin | Remove the current user's pin. |
+| `GET /staff/pinned` | Supervisor, Admin, Super Admin | List pinned complaints the caller is still authorized to view. |
+| `PATCH /supervisor/availability` | Supervisor | Set assignment availability with `{"available": false}` or `true`. |
+| `POST /complaints/{trackingId}/reassignment-requests` | Assigned Supervisor | Request reassignment with `{"requestedAssigneeId": 123, "reason": "..."}`. The requested assignee is optional. |
+| `POST /complaints/{trackingId}/deadline-extension-requests` | Assigned Supervisor | Request up to 168 additional working hours with `{"hours": 8, "reason": "..."}`. |
+
+Supervisors marked unavailable are skipped by automatic and transfer
+assignment.
+
+## Admin review and routing
+
+| Method and route | Access | Purpose |
+|---|---|---|
+| `GET /admin/reassignment-requests` | Admin, Super Admin | List pending requests in the caller's complaint scope. |
+| `POST /admin/reassignment-requests/{requestId}/decision` | Admin, Super Admin | Approve or reject with `{"approved": true, "reason": "..."}`. |
+| `GET /admin/deadline-extension-requests` | Admin, Super Admin | List pending extension requests in the caller's complaint scope. |
+| `POST /admin/deadline-extension-requests/{requestId}/decision` | Admin, Super Admin | Approve or reject with `{"approved": true, "reason": "..."}`. |
+| `POST /admin/complaints/{trackingId}/transfer` | Admin, Super Admin | Transfer an open complaint with `{"departmentId": 12, "reason": "..."}`. Its category is preserved. Super Admin is required when the source or destination department is restricted. |
+| `POST /admin/complaints/bulk-action` | Admin, Super Admin | Atomically assign or change priority for up to 100 open complaints. |
+
+Bulk assignment body:
+
+```json
+{
+  "complaintIds": [101, 102],
+  "action": "ASSIGN",
+  "assigneeId": 42,
+  "note": "Optional audit note"
+}
+```
+
+Bulk priority body uses `"action": "CHANGE_PRIORITY"` and a `"priority"` value
+instead of `assigneeId`. Duplicate, missing, unauthorized, closed, or otherwise
+ineligible complaint IDs reject the entire action; no partial update is
+applied.
+
+## Checklists and holidays
+
+| Method and route | Access | Purpose |
+|---|---|---|
+| `GET /complaints/{trackingId}/checklist` | Complaint viewer | View the complaint's checklist snapshot. |
+| `PATCH /complaints/{trackingId}/checklist/{stepId}` | Supervisor, Admin, Super Admin | Mark a step with `{"completed": true}` or `false`. |
+| `GET /super-admin/categories/{categoryId}/resolution-checklist` | Super Admin | Read a category's configured steps. |
+| `PUT /super-admin/categories/{categoryId}/resolution-checklist` | Super Admin | Replace a category's list, for example `{"items":[{"label":"Inspect"},{"label":"Repair"},{"label":"Test"}]}`; at most 30 steps. |
+| `GET /admin/campus-holidays` | Admin, Super Admin | List configured holidays. |
+| `POST /admin/campus-holidays` | Admin, Super Admin | Add `{"campusId": 2, "date": "2026-12-25", "name": "Holiday"}`. Use `campusId: null` for an institution-wide holiday. |
+| `DELETE /admin/campus-holidays/{holidayId}` | Admin, Super Admin | Remove a configured holiday. |
+
+Configured checklist steps are copied to complaints when they are created.
+When a category has checklist steps, every step must be complete before the
+complaint can be resolved.
+
+## SLA automation
+
+Working time is Monday through Saturday, 9:00 AM–5:00 PM in `Asia/Kolkata`,
+excluding configured holidays. This calendar is applied when calculating new
+complaint deadlines and approved deadline extensions; previously stored
+deadlines are not recalculated. The scheduler reminds users after a complaint
+has remained in `WAITING_FOR_USER` for 48 hours, automatically closes
+unconfirmed `RESOLVED` complaints after 7 days, and escalates unresolved
+complaints to higher-authority admins 24 hours after the resolution deadline.

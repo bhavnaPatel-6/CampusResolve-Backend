@@ -2,6 +2,8 @@ package com.campusResolve.entity;
 
 import com.campusResolve.enums.Priority;
 import jakarta.persistence.*;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "categories")
@@ -30,6 +32,10 @@ public class Category {
 
     private boolean active = true;
 
+    @OneToMany(mappedBy = "category", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("displayOrder ASC")
+    private List<CategoryChecklistItem> resolutionChecklist = new ArrayList<>();
+
     protected Category() {
     }
 
@@ -49,6 +55,7 @@ public class Category {
     public boolean isForceCritical() { return forceCritical; }
     public boolean isRestricted() { return restricted; }
     public boolean isActive() { return active; }
+    public List<CategoryChecklistItem> getResolutionChecklist() { return resolutionChecklist; }
     public void update(String name, Department department, Priority defaultPriority,
                        boolean forceCritical, boolean restricted) {
         this.name = name;
