@@ -72,6 +72,8 @@ departments/categories.
 
 | Method and route | Access | Purpose |
 |---|---|---|
+| `GET /supervisor/complaints/{complaintId}/forward-targets` | Assigned Supervisor | Lists active, department-eligible Supervisors and Admins by name, ID, role, and department for the forward picker. |
+| `POST /complaints/{trackingId}/forward` | Assigned Supervisor, Admin, Super Admin | Forward to the selected recipient with `{"assigneeId": 123, "note": "..."}`. A Supervisor can choose an eligible Supervisor or department Admin; Super Admin is not a Supervisor forward target. |
 | `POST /complaints/{trackingId}/pin` | Supervisor, Admin, Super Admin | Pin a complaint for the current staff user. |
 | `DELETE /complaints/{trackingId}/pin` | Supervisor, Admin, Super Admin | Remove the current user's pin. |
 | `GET /staff/pinned` | Supervisor, Admin, Super Admin | List pinned complaints the caller is still authorized to view. |

@@ -285,6 +285,8 @@ public class ComplaintService {
 
         User target = userRepository.findById(assigneeId)
                 .filter(user -> user.getAccountStatus() == AccountStatus.ACTIVE)
+                .filter(user -> auth.role() != Role.SUPERVISOR
+                        || user.getRole() == Role.SUPERVISOR || user.getRole() == Role.ADMIN)
                 .filter(user -> canReceive(complaint, user))
                 .orElseThrow(() -> AppException.badRequest(
                         "INVALID_ASSIGNEE", "The selected assignee is not active or eligible for this department"));
@@ -299,6 +301,22 @@ public class ComplaintService {
                 complaint, oldStatus, complaint.getStatus(), userFor(auth),
                 "Complaint forwarded to " + target.getName() + " (" + target.getRole() + ")" + details));
         return ComplaintResponse.from(complaint);
+    }
+
+    @Transactional(readOnly = true)
+    public List<UserResponse> supervisorForwardTargets(Long complaintId, AuthUser auth) {
+        if (auth.role() != Role.SUPERVISOR) {
+            throw AppException.forbidden("SUPERVISOR_REQUIRED", "Supervisor access is required");
+        }
+        Complaint complaint = complaintRepository.findById(complaintId)
+                .orElseThrow(() -> AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found"));
+        requireStaffAccess(complaint, auth);
+        return userRepository.findByRoleInAndAccountStatus(
+                        List.of(Role.SUPERVISOR, Role.ADMIN), AccountStatus.ACTIVE)
+                .stream()
+                .filter(user -> canReceive(complaint, user))
+                .map(UserResponse::from)
+                .toList();
     }
 
     @Transactional

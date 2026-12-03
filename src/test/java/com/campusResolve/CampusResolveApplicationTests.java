@@ -302,6 +302,51 @@ class CampusResolveApplicationTests {
 	}
 
 	@Test
+	void supervisorCanChooseEligibleSupervisorOrDepartmentAdminToForward() throws Exception {
+		Complaint complaint = assignedTestComplaint("forward-options");
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+
+		User targetSupervisor = new User("Target Supervisor " + suffix,
+				"target-supervisor-" + suffix + "@campus.test",
+				passwordEncoder.encode("ForwardPassword@123"), Role.SUPERVISOR);
+		targetSupervisor.setDepartment(complaint.getDepartment());
+		targetSupervisor = userRepository.save(targetSupervisor);
+
+		User departmentAdmin = new User("Department Admin " + suffix,
+				"department-admin-" + suffix + "@campus.test",
+				passwordEncoder.encode("ForwardPassword@123"), Role.ADMIN);
+		departmentAdmin.setDepartment(complaint.getDepartment());
+		departmentAdmin = userRepository.save(departmentAdmin);
+
+		User superAdmin = userRepository.findByEmail("superadmin@campus.test").orElseThrow();
+		String supervisorToken = login("supervisor@campus.test", "accessToken");
+		String targets = mockMvc.perform(get("/api/v1/supervisor/complaints/"
+						+ complaint.getId() + "/forward-targets")
+						.header("Authorization", "Bearer " + supervisorToken))
+				.andExpect(status().isOk())
+				.andReturn()
+				.getResponse()
+				.getContentAsString();
+		assertTrue(targets.contains(targetSupervisor.getName()));
+		assertTrue(targets.contains(departmentAdmin.getName()));
+		assertFalse(targets.contains(superAdmin.getName()));
+
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/forward")
+						.header("Authorization", "Bearer " + supervisorToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"assigneeId\":" + superAdmin.getId() + "}"))
+				.andExpect(status().isBadRequest());
+
+		mockMvc.perform(post("/api/v1/complaints/" + complaint.getTrackingId() + "/forward")
+						.header("Authorization", "Bearer " + supervisorToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"assigneeId\":" + departmentAdmin.getId() + "}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.assigneeId").value(departmentAdmin.getId()))
+				.andExpect(jsonPath("$.data.assigneeName").value(departmentAdmin.getName()));
+	}
+
+	@Test
 	void adminCanViewComplaintsAtRiskWithinTheNextDay() throws Exception {
 		Complaint complaint = assignedTestComplaint("risk");
 		String superAdminToken = login("superadmin@campus.test", "accessToken");
