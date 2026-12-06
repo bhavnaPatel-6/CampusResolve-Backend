@@ -374,6 +374,18 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
 
     @Query("""
             select c from Complaint c
+            where (:departmentId is null or c.department.id = :departmentId)
+              and (:status is null or c.status = :status)
+              and (:priority is null or c.priority = :priority)
+            order by c.createdAt desc
+            """)
+    Page<Complaint> findAdminDepartmentComplaints(@Param("departmentId") Long departmentId,
+                                                  @Param("status") ComplaintStatus status,
+                                                  @Param("priority") Priority priority,
+                                                  Pageable pageable);
+
+    @Query("""
+            select c from Complaint c
             where (:status is null or c.status = :status)
               and (:priority is null or c.priority = :priority)
               and (:departmentId is null or c.department.id = :departmentId)

@@ -1,6 +1,7 @@
 package com.campusResolve.entity;
 
 import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.ComplaintRoutingType;
 import com.campusResolve.enums.Priority;
 import jakarta.persistence.*;
 
@@ -62,6 +63,10 @@ public class Complaint {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private ComplaintStatus status = ComplaintStatus.SUBMITTED;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "routing_type", length = 20)
+    private ComplaintRoutingType routingType = ComplaintRoutingType.SUPERVISOR;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "submitted_by_id")
@@ -141,6 +146,9 @@ public class Complaint {
     public boolean isShared() { return shared; }
     public Priority getPriority() { return priority; }
     public ComplaintStatus getStatus() { return status; }
+    public ComplaintRoutingType getRoutingType() {
+        return routingType == null ? ComplaintRoutingType.SUPERVISOR : routingType;
+    }
     public User getSubmittedBy() { return submittedBy; }
     public User getAssignedSupervisor() { return assignedSupervisor; }
     public Instant getResponseDueAt() { return responseDueAt; }
@@ -169,6 +177,7 @@ public class Complaint {
     public void setStop(String stop) { this.stop = stop; }
     public void setShared(boolean shared) { this.shared = shared; }
     public void setStatus(ComplaintStatus status) { this.status = status; }
+    public void setRoutingType(ComplaintRoutingType routingType) { this.routingType = routingType; }
     public void setDepartment(Department department) { this.department = department; }
     public void setAssignedSupervisor(User assignedSupervisor) { this.assignedSupervisor = assignedSupervisor; }
     public void setResolvedAt(Instant resolvedAt) {

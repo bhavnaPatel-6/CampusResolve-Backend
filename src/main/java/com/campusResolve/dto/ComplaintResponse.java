@@ -2,7 +2,9 @@ package com.campusResolve.dto;
 
 import com.campusResolve.entity.Complaint;
 import com.campusResolve.enums.ComplaintStatus;
+import com.campusResolve.enums.ComplaintRoutingType;
 import com.campusResolve.enums.Priority;
+import com.campusResolve.enums.Role;
 
 import java.time.Instant;
 
@@ -17,12 +19,14 @@ public record ComplaintResponse(
         String categoryName,
         Long departmentId,
         String departmentName,
+        ComplaintRoutingType routingType,
         Long locationId,
         String busNumber,
         String route,
         String stop,
         Long assigneeId,
         String assigneeName,
+        Role assigneeRole,
         Instant responseDueAt,
         Instant resolutionDueAt,
         Instant createdAt,
@@ -41,12 +45,14 @@ public record ComplaintResponse(
                 c.getCategory().getName(),
                 c.getDepartment().getId(),
                 c.getDepartment().getName(),
+                c.getRoutingType(),
                 c.getLocation() == null ? null : c.getLocation().getId(),
                 c.getBusNumber(),
                 c.getRoute(),
                 c.getStop(),
                 c.getAssignedSupervisor() == null ? null : c.getAssignedSupervisor().getId(),
                 c.getAssignedSupervisor() == null ? null : c.getAssignedSupervisor().getName(),
+                c.getAssignedSupervisor() == null ? null : c.getAssignedSupervisor().getRole(),
                 c.getResponseDueAt(),
                 c.getResolutionDueAt(),
                 c.getCreatedAt(),

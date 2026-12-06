@@ -16,6 +16,7 @@ import com.campusResolve.entity.*;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.ComplaintReviewDecision;
+import com.campusResolve.enums.ComplaintRoutingType;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
 import com.campusResolve.repository.*;
@@ -96,8 +97,21 @@ public class ComplaintService {
             }
         }
 
+        ComplaintRoutingType routingType = request.routingType() == null
+                ? ComplaintRoutingType.SUPERVISOR : request.routingType();
+        Department department = routingType == ComplaintRoutingType.DEPARTMENT_HOD
+                ? user.getDepartment() : category.getDepartment();
+        if (routingType == ComplaintRoutingType.DEPARTMENT_HOD && department == null) {
+            throw AppException.badRequest("HOD_DEPARTMENT_REQUIRED",
+                    "Your account must have a department assigned to submit a complaint to its HOD");
+        }
+        User initialAssignee = assigneeForRouting(routingType, department);
+        if (routingType == ComplaintRoutingType.DEPARTMENT_HOD && initialAssignee == null) {
+            throw AppException.badRequest("DEPARTMENT_HOD_UNAVAILABLE",
+                    "No active HOD is configured for your department");
+        }
+
         // Department aur priority backend tay karta hai, app nahi
-        Department department = category.getDepartment();
         Instant now = Instant.now();
         Priority standardPriority = decidePriority(category, request.priority());
         long recentConfirmedMisuse = 0;
@@ -119,6 +133,7 @@ public class ComplaintService {
                         user.getCampus() == null ? null : user.getCampus().getId()),
                 businessHoursService.addWorkingMinutes(now, sla.getResolutionMinutes(),
                         user.getCampus() == null ? null : user.getCampus().getId()));
+        complaint.setRoutingType(routingType);
         complaint.setBusNumber(blankToNull(request.busNumber()));
         complaint.setRoute(blankToNull(request.route()));
         complaint.setStop(blankToNull(request.stop()));
@@ -138,13 +153,18 @@ public class ComplaintService {
                                 + " intentional-misuse cases were confirmed by an administrator in the last 90 days"
                         : "Complaint submitted"));
 
-        User supervisor = leastLoadedSupervisor(department);
-        if (supervisor != null) {
-            complaint.setAssignedSupervisor(supervisor);
+        if (initialAssignee != null) {
+            complaint.setAssignedSupervisor(initialAssignee);
             complaint.setStatus(ComplaintStatus.ASSIGNED);
             historyRepository.save(new ComplaintStatusHistory(
                     complaint, ComplaintStatus.SUBMITTED, ComplaintStatus.ASSIGNED,
-                    null, "Automatically assigned to supervisor " + supervisor.getName()));
+                    null, routingType == ComplaintRoutingType.DEPARTMENT_HOD
+                            ? "Directly assigned to department HOD " + initialAssignee.getName()
+                            : "Automatically assigned to supervisor " + initialAssignee.getName()));
+        } else {
+            historyRepository.save(new ComplaintStatusHistory(
+                    complaint, ComplaintStatus.SUBMITTED, ComplaintStatus.SUBMITTED,
+                    null, "No available supervisor is configured for this department; complaint remains unassigned"));
         }
 
         return ComplaintResponse.from(complaint);
@@ -414,17 +434,17 @@ public class ComplaintService {
             return ComplaintResponse.from(complaint);
         }
 
-        User supervisor = leastLoadedSupervisor(complaint.getDepartment());
+        User newAssignee = assigneeForRouting(complaint.getRoutingType(), complaint.getDepartment());
         boolean overturnedMisuseConfirmation = complaint.getIntentionalMisuseConfirmedAt() != null;
         complaint.setStatus(ComplaintStatus.REOPENED);
         complaint.clearIntentionalMisuseConfirmation();
         complaint.setResolvedAt(null);
         complaint.setClosedAt(null);
         complaint.incrementReopenCount();
-        complaint.setAssignedSupervisor(supervisor);
-        String assignment = supervisor == null
-                ? "No eligible supervisor was available for assignment"
-                : "Assigned to supervisor " + supervisor.getId();
+        complaint.setAssignedSupervisor(newAssignee);
+        String assignment = newAssignee == null
+                ? "No eligible assignee is available; complaint remains unassigned"
+                : "Assigned to " + roleLabel(complaint.getRoutingType()) + " " + newAssignee.getName();
         String decisionNote = overturnedMisuseConfirmation
                 ? "Prior intentional-misuse confirmation overturned; returned to work: " + reason.trim()
                 : "Administrator returned complaint to work: " + reason.trim() + "; " + assignment;
@@ -510,15 +530,15 @@ public class ComplaintService {
         complaint.setClosedAt(null);
         complaint.setResolvedAt(null);
         complaint.incrementReopenCount();
-        User supervisor = leastLoadedSupervisor(complaint.getDepartment());
-        complaint.setAssignedSupervisor(supervisor);
+        User newAssignee = assigneeForRouting(complaint.getRoutingType(), complaint.getDepartment());
+        complaint.setAssignedSupervisor(newAssignee);
         String note = "Reopened by complainant: " + reason.trim();
         historyRepository.save(new ComplaintStatusHistory(
                 complaint, oldStatus, ComplaintStatus.REOPENED, userFor(auth), note));
-        if (supervisor != null) {
+        if (newAssignee != null) {
             historyRepository.save(new ComplaintStatusHistory(
                     complaint, ComplaintStatus.REOPENED, ComplaintStatus.REOPENED,
-                    null, "Reassigned to supervisor " + supervisor.getName()));
+                    null, "Reassigned to " + roleLabel(complaint.getRoutingType()) + " " + newAssignee.getName()));
         }
         return ComplaintResponse.from(complaint);
     }
@@ -531,6 +551,18 @@ public class ComplaintService {
         Page<Complaint> complaints = complaintRepository.findAdminUnassigned(
                 OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
                 pageRequest(page, size));
+        return PageResponse.from(complaints, ComplaintResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ComplaintResponse> departmentComplaints(
+            AuthUser auth, Long requestedDepartmentId, ComplaintStatus status, Priority priority,
+            int page, int size) {
+        requireAdmin(auth);
+        Long departmentId = auth.role() == Role.SUPER_ADMIN
+                ? requestedDepartmentId : adminDepartmentId(auth);
+        Page<Complaint> complaints = complaintRepository.findAdminDepartmentComplaints(
+                departmentId, status, priority, pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -815,21 +847,39 @@ public class ComplaintService {
         return PageRequest.of(page, size);
     }
 
+    public User departmentHeadFor(Department department) {
+        List<User> departmentHeads = userRepository.findByDepartmentIdAndRoleAndAccountStatus(
+                department.getId(), Role.ADMIN, AccountStatus.ACTIVE);
+        if (departmentHeads.size() > 1) {
+            throw AppException.conflict("MULTIPLE_DEPARTMENT_HEADS",
+                    "More than one active Admin/HOD is configured for this department");
+        }
+        return departmentHeads.isEmpty() ? null : departmentHeads.get(0);
+    }
+
+    public User assigneeForRouting(ComplaintRoutingType routingType, Department department) {
+        return routingType == ComplaintRoutingType.DEPARTMENT_HOD
+                ? departmentHeadFor(department) : leastLoadedSupervisor(department);
+    }
+
     private User leastLoadedSupervisor(Department department) {
         return userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE)
                 .stream()
-                .filter(user -> user.isAvailableForAssignment())
+                .filter(User::isAvailableForAssignment)
                 .filter(user -> user.getDepartment() == null
                         ? !department.isRestricted()
                         : Objects.equals(user.getDepartment().getId(), department.getId()))
                 .min(Comparator
                         .comparingLong((User user) -> complaintRepository.countByAssignedSupervisorIdAndStatusNotIn(
-                                user.getId(), List.of(ComplaintStatus.RESOLVED,
-                                                ComplaintStatus.CLOSED, ComplaintStatus.CANCELLED,
-                                                ComplaintStatus.REJECTED, ComplaintStatus.ADMIN_REVIEW,
-                                                ComplaintStatus.APPEAL_PENDING)))
-                        .thenComparingLong(user -> user.getId()))
+                                user.getId(), List.of(ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED,
+                                        ComplaintStatus.CANCELLED, ComplaintStatus.REJECTED,
+                                        ComplaintStatus.ADMIN_REVIEW, ComplaintStatus.APPEAL_PENDING)))
+                        .thenComparingLong(User::getId))
                 .orElse(null);
+    }
+
+    private String roleLabel(ComplaintRoutingType routingType) {
+        return routingType == ComplaintRoutingType.DEPARTMENT_HOD ? "department HOD" : "supervisor";
     }
 
     private boolean canReceive(Complaint complaint, User user) {

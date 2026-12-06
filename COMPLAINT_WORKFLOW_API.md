@@ -25,6 +25,24 @@ The `collegeId` field can be null because current student-import and user
 management APIs do not set it. Accounts need a department assignment to show a
 Supervisor's department here.
 
+Students/faculty accounts keep the `USER` role. Super Admin can set their
+department during user creation or bulk import (`departmentId`); users cannot
+change their own department. Each department has one active `ADMIN` account,
+which acts as its HOD.
+
+## Campus locations
+
+The startup location seeder configures `SISTec-E` and `SISTec-R`. Each campus
+has `Pharmacy Block` (BUILDING) and `Ground`, `Swimming Pool`, `Food Stall`,
+`Football Ground`, and `Basketball Court` (COMMON_AREA). The former generic
+sample campuses (`Main Campus`, `North Campus`, `City Campus`) are deactivated
+without deleting complaint-linked records.
+
+Use `GET /campuses` to fetch campuses and `GET /locations?parentId={id}` to
+fetch a campus's child locations. Super Admin can inspect the full active
+location list with `GET /super-admin/locations` and manage entries using the
+Super Admin location endpoints.
+
 ## Super Admin all-complaints dashboard
 
 `GET /super-admin/complaints?page=0&size=20&departmentId=12`
@@ -49,6 +67,43 @@ accepts the same optional `departmentId`. When supplied, total/status/priority/
 category counts, SLA breach metrics, monthly trends, review counts, and
 misuse-confirmation counts are limited to that department. Without it, results
 remain institution-wide and include the per-department breach breakdown.
+
+## Complaint routing choice
+
+`POST /complaints` accepts an optional `routingType`:
+
+- `DEPARTMENT_HOD`: Send directly to the active HOD (`ADMIN`) for the
+  complainant's own department. Students and faculty both use this option.
+  The complaint's routing department is taken from the user's account, not
+  from the selected category. The user must have a department and an active
+  HOD; otherwise submission is rejected with `HOD_DEPARTMENT_REQUIRED` or
+  `DEPARTMENT_HOD_UNAVAILABLE`.
+- `SUPERVISOR`: Route by the selected category's department. The system
+  auto-assigns an available Supervisor with the lowest active workload. If
+  none is eligible, the complaint stays `SUBMITTED` and unassigned for Admin
+  assignment.
+
+Example HOD complaint:
+
+```json
+{
+  "title": "Concern for department HOD",
+  "description": "Please review this department matter",
+  "categoryId": 12,
+  "routingType": "DEPARTMENT_HOD"
+}
+```
+
+For regular complaints such as mess or facilities issues, send
+`"routingType": "SUPERVISOR"` or omit `routingType` (defaults to
+`SUPERVISOR`). Complaint responses include the selected `routingType` and
+the routing `departmentId`/`departmentName`.
+
+`GET /admin/complaints?page=0&size=20&status=ASSIGNED` returns complaints for
+the authenticated Admin's department only. A Super Admin can optionally pass
+`departmentId` to filter the list; without it they can see all departments.
+The response includes the assigned person's name and role (`assigneeName`,
+`assigneeRole`). Students/faculty can continue using `GET /complaints/my`.
 
 ## Status, ETA, and photos
 
@@ -88,6 +143,7 @@ assignment.
 
 | Method and route | Access | Purpose |
 |---|---|---|
+| `GET /admin/complaints` | Department Admin/HOD, Super Admin | List complaints in the Admin's department; Super Admin may filter by `departmentId`. |
 | `GET /admin/reassignment-requests` | Admin, Super Admin | List pending requests in the caller's complaint scope. |
 | `POST /admin/reassignment-requests/{requestId}/decision` | Admin, Super Admin | Approve or reject with `{"approved": true, "reason": "..."}`. |
 | `GET /admin/deadline-extension-requests` | Admin, Super Admin | List pending extension requests in the caller's complaint scope. |

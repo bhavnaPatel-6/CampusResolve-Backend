@@ -53,6 +53,18 @@ public class AdminController {
         return ApiResponse.ok(complaintService.unassigned(auth, status, priority, page, size));
     }
 
+    @GetMapping("/complaints")
+    public ApiResponse<PageResponse<ComplaintResponse>> departmentComplaints(
+            @RequestParam(required = false) Long departmentId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) ComplaintStatus status,
+            @RequestParam(required = false) Priority priority,
+            @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(complaintService.departmentComplaints(
+                auth, departmentId, status, priority, page, size));
+    }
+
     @GetMapping("/complaints/at-risk")
     public ApiResponse<PageResponse<ComplaintResponse>> atRisk(
             @RequestParam(defaultValue = "24") int withinHours,

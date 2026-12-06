@@ -63,6 +63,9 @@ public class SuperAdminService {
             throw AppException.badRequest("ADMIN_DEPARTMENT_REQUIRED",
                     "A department must be assigned to a new administrator");
         }
+        if (request.role() == Role.ADMIN) {
+            ensureDepartmentHasNoOtherHead(department, null);
+        }
         Location campus = request.campusId() == null ? null : activeCampus(request.campusId());
         User user = new User(request.name().trim(), email,
                 passwordEncoder.encode(request.password()), request.role());
@@ -74,6 +77,8 @@ public class SuperAdminService {
     @Transactional
     public BulkStudentImportResponse importStudentEmails(BulkStudentImportRequest request) {
         Location campus = request.campusId() == null ? null : activeCampus(request.campusId());
+        Department department = request.departmentId() == null
+                ? null : activeDepartment(request.departmentId());
         LinkedHashSet<String> uniqueEmails = new LinkedHashSet<>();
         request.emails().stream()
                 .map(email -> email.trim().toLowerCase(Locale.ROOT))
@@ -105,6 +110,7 @@ public class SuperAdminService {
             User user = new User(displayNameFromEmail(email), email,
                     passwordEncoder.encode(studentInitialPassword), Role.USER);
             user.setCampus(campus);
+            user.setDepartment(department);
             user.setEmailVerified(true);
             newUsers.add(user);
         }
@@ -112,6 +118,9 @@ public class SuperAdminService {
             user.setPasswordHash(passwordEncoder.encode(studentInitialPassword));
             if (campus != null) {
                 user.setCampus(campus);
+            }
+            if (department != null) {
+                user.setDepartment(department);
             }
             user.setEmailVerified(true);
         }
@@ -137,9 +146,23 @@ public class SuperAdminService {
             throw AppException.badRequest("ADMIN_DEPARTMENT_REQUIRED",
                     "A department must be assigned to an administrator");
         }
+        if (request.role() == Role.ADMIN) {
+            ensureDepartmentHasNoOtherHead(department, userId);
+        }
         user.setRole(request.role());
         user.setDepartment(department);
         return UserResponse.from(user);
+    }
+
+    private void ensureDepartmentHasNoOtherHead(Department department, Long exceptUserId) {
+        boolean anotherHeadExists = userRepository.findByDepartmentIdAndRoleAndAccountStatus(
+                        department.getId(), Role.ADMIN, AccountStatus.ACTIVE)
+                .stream()
+                .anyMatch(user -> !Objects.equals(user.getId(), exceptUserId));
+        if (anotherHeadExists) {
+            throw AppException.conflict("DEPARTMENT_HEAD_EXISTS",
+                    "This department already has an active Admin/HOD");
+        }
     }
 
     @Transactional(readOnly = true)

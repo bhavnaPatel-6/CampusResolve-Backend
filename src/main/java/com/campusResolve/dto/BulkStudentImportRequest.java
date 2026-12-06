@@ -9,5 +9,6 @@ import java.util.List;
 
 public record BulkStudentImportRequest(
         @NotEmpty @Size(max = 500) List<@NotBlank @Email @Size(max = 150) String> emails,
-        Long campusId) {
+        Long campusId,
+        Long departmentId) {
 }

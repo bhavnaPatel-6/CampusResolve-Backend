@@ -279,19 +279,19 @@ public class ComplaintWorkflowService {
             }
         }
         Department previous = complaint.getDepartment();
-        User newSupervisor = leastLoadedSupervisor(target);
+        User newAssignee = complaintService.assigneeForRouting(complaint.getRoutingType(), target);
         ComplaintStatus old = complaint.getStatus();
         complaint.setDepartment(target);
-        complaint.setAssignedSupervisor(newSupervisor);
-        complaint.setStatus(newSupervisor == null ? ComplaintStatus.SUBMITTED : ComplaintStatus.ASSIGNED);
+        complaint.setAssignedSupervisor(newAssignee);
+        complaint.setStatus(newAssignee == null ? ComplaintStatus.SUBMITTED : ComplaintStatus.ASSIGNED);
         historyRepository.save(new ComplaintStatusHistory(complaint, old, complaint.getStatus(), userFor(auth),
                 "Transferred from " + previous.getName() + " to " + target.getName()
-                        + (newSupervisor == null
-                        ? "; no eligible Supervisor available"
-                        : "; assigned to " + newSupervisor.getName())
+                        + (newAssignee == null
+                        ? "; no eligible assignee is available"
+                        : "; assigned to " + newAssignee.getName())
                         + "; category preserved; reason: " + request.reason().trim()));
-        if (newSupervisor != null) {
-            notify(newSupervisor, complaint, "DEPARTMENT_TRANSFER_" + complaint.getId(),
+        if (newAssignee != null) {
+            notify(newAssignee, complaint, "DEPARTMENT_TRANSFER_" + complaint.getId(),
                     "Complaint transferred to your department", complaint.getTrackingId());
         }
         return ComplaintResponse.from(complaint);
@@ -409,18 +409,6 @@ public class ComplaintWorkflowService {
                 || !Objects.equals(complaint.getAssignedSupervisor().getId(), auth.id())) {
             throw AppException.notFound("COMPLAINT_NOT_FOUND", "Complaint was not found");
         }
-    }
-
-    private User leastLoadedSupervisor(Department department) {
-        return userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE).stream()
-                .filter(user -> user.isAvailableForAssignment())
-                .filter(user -> canAssignToDepartment(user, department))
-                .min(Comparator.comparingLong(user ->
-                        complaintRepository.countByAssignedSupervisorIdAndStatusNotIn(
-                                user.getId(), List.of(ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED,
-                                        ComplaintStatus.CANCELLED, ComplaintStatus.REJECTED,
-                                        ComplaintStatus.ADMIN_REVIEW, ComplaintStatus.APPEAL_PENDING))))
-                .orElse(null);
     }
 
     private boolean canAssignToDepartment(User user, Department department) {

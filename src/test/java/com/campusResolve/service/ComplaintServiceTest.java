@@ -12,6 +12,7 @@ import com.campusResolve.entity.SlaRule;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.ComplaintReviewDecision;
+import com.campusResolve.enums.ComplaintRoutingType;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
@@ -78,11 +79,12 @@ class ComplaintServiceTest {
     }
 
     @Test
-    void createsComplaintAndAssignsLeastLoadedActiveSupervisor() {
+    void createsStandardComplaintAndAssignsAvailableSupervisor() {
         Department department = department();
         Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
         User owner = new User("Student", "student@example.test", "hash", Role.USER);
         User supervisor = new User("Supervisor", "supervisor@example.test", "hash", Role.SUPERVISOR);
+        supervisor.setDepartment(department);
         when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
         when(userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE))
@@ -95,6 +97,73 @@ class ComplaintServiceTest {
 
         assertEquals(ComplaintStatus.ASSIGNED, response.status());
         assertEquals("Supervisor", response.assigneeName());
+        assertEquals(Role.SUPERVISOR, response.assigneeRole());
+        assertEquals(ComplaintRoutingType.SUPERVISOR, response.routingType());
+    }
+
+    @Test
+    void standardComplaintRemainsUnassignedWhenNoSupervisorIsAvailable() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(
+                new User("Student", "student@example.test", "hash", Role.USER)));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(slaRuleRepository.findByPriority(Priority.MEDIUM))
+                .thenReturn(Optional.of(new SlaRule(Priority.MEDIUM, 60, 480)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null, null, null, null, null), 1L);
+
+        assertEquals(ComplaintStatus.SUBMITTED, response.status());
+        assertNull(response.assigneeId());
+    }
+
+    @Test
+    void hodRouteUsesSubmittersDepartmentRatherThanCategoryDepartment() {
+        Department categoryDepartment = department();
+        Department studentDepartment = mock(Department.class);
+        when(studentDepartment.getId()).thenReturn(11L);
+        when(studentDepartment.getName()).thenReturn("Computer Science");
+        Category category = new Category("General issue", categoryDepartment, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        owner.setDepartment(studentDepartment);
+        User departmentHead = new User("Department HOD", "hod@example.test", "hash", Role.ADMIN);
+        departmentHead.setDepartment(studentDepartment);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(userRepository.findByDepartmentIdAndRoleAndAccountStatus(
+                11L, Role.ADMIN, AccountStatus.ACTIVE)).thenReturn(List.of(departmentHead));
+        when(slaRuleRepository.findByPriority(Priority.MEDIUM))
+                .thenReturn(Optional.of(new SlaRule(Priority.MEDIUM, 60, 480)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null,
+                        null, null, null, null, false, ComplaintRoutingType.DEPARTMENT_HOD), 1L);
+
+        assertEquals(ComplaintStatus.ASSIGNED, response.status());
+        assertEquals("Department HOD", response.assigneeName());
+        assertEquals(Role.ADMIN, response.assigneeRole());
+        assertEquals(ComplaintRoutingType.DEPARTMENT_HOD, response.routingType());
+        assertEquals(11L, response.departmentId());
+    }
+
+    @Test
+    void hodRouteRejectsSubmitterWithoutDepartmentOrActiveDepartmentHead() {
+        Department categoryDepartment = department();
+        Category category = new Category("General issue", categoryDepartment, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        owner.setDepartment(categoryDepartment);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(userRepository.findByDepartmentIdAndRoleAndAccountStatus(
+                categoryDepartment.getId(), Role.ADMIN, AccountStatus.ACTIVE)).thenReturn(List.of());
+
+        AppException exception = assertThrows(AppException.class, () -> complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null,
+                        null, null, null, null, false, ComplaintRoutingType.DEPARTMENT_HOD), 1L));
+
+        assertEquals("DEPARTMENT_HOD_UNAVAILABLE", exception.getCode());
+        verify(complaintRepository, never()).save(any(Complaint.class));
     }
 
     @Test

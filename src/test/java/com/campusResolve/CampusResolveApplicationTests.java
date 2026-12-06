@@ -27,6 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -164,7 +166,19 @@ class CampusResolveApplicationTests {
 	void publicHealthAndRoadmapCatalogRoutesAreAvailable() throws Exception {
 		mockMvc.perform(get("/api/v1/health")).andExpect(status().isOk());
 		mockMvc.perform(get("/api/v1/departments/1/categories")).andExpect(status().isOk());
-		mockMvc.perform(get("/api/v1/locations/campuses")).andExpect(status().isOk());
+		mockMvc.perform(get("/api/v1/locations/campuses"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].name", hasItems("SISTec-E", "SISTec-R")))
+				.andExpect(jsonPath("$.data[*].name", not(hasItem("Main Campus"))));
+		Location sistecE = locationRepository.findByTypeAndActiveTrue(LocationType.CAMPUS).stream()
+				.filter(location -> location.getName().equals("SISTec-E"))
+				.findFirst()
+				.orElseThrow();
+		mockMvc.perform(get("/api/v1/locations").param("parentId", sistecE.getId().toString()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].name", hasItems(
+						"Pharmacy Block", "Ground", "Swimming Pool", "Food Stall",
+						"Football Ground", "Basketball Court")));
 	}
 
 	@Test
@@ -271,6 +285,144 @@ class CampusResolveApplicationTests {
 	}
 
 	@Test
+	void complaintRouteChoiceSeparatesSubmittersHodFromCategorySupervisor() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+		Department studentDepartment = departmentRepository.save(new Department(
+				"Student HOD Department " + suffix, "SH" + suffix, false));
+		Department categoryDepartment = departmentRepository.save(new Department(
+				"Category Supervisor Department " + suffix, "CS" + suffix, true));
+		Category category = categoryRepository.save(new Category(
+				"General Category " + suffix, categoryDepartment, Priority.MEDIUM, false, false));
+
+		User hod = new User("Department HOD " + suffix, "hod-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("DepartmentHod@123"), Role.ADMIN);
+		hod.setDepartment(studentDepartment);
+		hod = userRepository.save(hod);
+
+		String superAdminToken = login("superadmin@campus.test", "accessToken");
+		mockMvc.perform(post("/api/v1/super-admin/users")
+						.header("Authorization", "Bearer " + superAdminToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"name\":\"Duplicate HOD\",\"email\":\"duplicate-hod-"
+								+ suffix.toLowerCase() + "@campus.test\","
+								+ "\"password\":\"DuplicateHod@123\",\"role\":\"ADMIN\","
+								+ "\"departmentId\":" + studentDepartment.getId() + "}"))
+				.andExpect(status().isConflict());
+
+		User supervisor = new User("Category Supervisor " + suffix,
+				"category-supervisor-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("CategorySupervisor@123"), Role.SUPERVISOR);
+		supervisor.setDepartment(categoryDepartment);
+		supervisor = userRepository.save(supervisor);
+
+		User student = new User("Department Student " + suffix,
+				"department-student-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("DepartmentStudent@123"), Role.USER);
+		student.setDepartment(studentDepartment);
+		student.setEmailVerified(true);
+		userRepository.save(student);
+		String studentToken = login(student.getEmail(), "DepartmentStudent@123", "accessToken");
+		mockMvc.perform(post("/api/v1/complaints")
+						.header("Authorization", "Bearer " + studentToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"title\":\"Department issue\",\"description\":\"Needs attention\","
+								+ "\"categoryId\":" + category.getId()
+								+ ",\"locationId\":null,\"busNumber\":null,\"route\":null,"
+								+ "\"stop\":null,\"priority\":\"MEDIUM\",\"shared\":false,"
+								+ "\"routingType\":\"DEPARTMENT_HOD\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status").value("ASSIGNED"))
+				.andExpect(jsonPath("$.data.routingType").value("DEPARTMENT_HOD"))
+				.andExpect(jsonPath("$.data.departmentId").value(studentDepartment.getId()))
+				.andExpect(jsonPath("$.data.assigneeId").value(hod.getId()))
+				.andExpect(jsonPath("$.data.assigneeName").value(hod.getName()))
+				.andExpect(jsonPath("$.data.assigneeRole").value("ADMIN"));
+
+		User faculty = new User("Department Faculty " + suffix,
+				"department-faculty-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("DepartmentFaculty@123"), Role.USER);
+		faculty.setDepartment(studentDepartment);
+		faculty.setEmailVerified(true);
+		userRepository.save(faculty);
+		String facultyToken = login(faculty.getEmail(), "DepartmentFaculty@123", "accessToken");
+		mockMvc.perform(post("/api/v1/complaints")
+						.header("Authorization", "Bearer " + facultyToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"title\":\"Faculty HOD issue\",\"description\":\"Needs review\","
+								+ "\"categoryId\":" + category.getId()
+								+ ",\"locationId\":null,\"busNumber\":null,\"route\":null,"
+								+ "\"stop\":null,\"priority\":\"MEDIUM\",\"shared\":false,"
+								+ "\"routingType\":\"DEPARTMENT_HOD\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.departmentId").value(studentDepartment.getId()))
+				.andExpect(jsonPath("$.data.assigneeId").value(hod.getId()));
+
+		mockMvc.perform(post("/api/v1/complaints")
+						.header("Authorization", "Bearer " + studentToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"title\":\"Mess issue\","
+								+ "\"description\":\"Needs a supervisor\","
+								+ "\"categoryId\":" + category.getId()
+								+ ",\"locationId\":null,\"busNumber\":null,\"route\":null,"
+								+ "\"stop\":null,\"priority\":\"MEDIUM\",\"shared\":false}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status").value("ASSIGNED"))
+				.andExpect(jsonPath("$.data.routingType").value("SUPERVISOR"))
+				.andExpect(jsonPath("$.data.departmentId").value(categoryDepartment.getId()))
+				.andExpect(jsonPath("$.data.assigneeId").value(supervisor.getId()))
+				.andExpect(jsonPath("$.data.assigneeRole").value("SUPERVISOR"));
+	}
+
+	@Test
+	void hodRouteRejectsSubmissionWhenUserDepartmentHasNoActiveHod() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+		Department studentDepartment = departmentRepository.save(new Department(
+				"No HOD Route Department " + suffix, "NH" + suffix, false));
+		Department categoryDepartment = departmentRepository.save(new Department(
+				"HOD Route Category Department " + suffix, "HC" + suffix, false));
+		Category category = categoryRepository.save(new Category(
+				"HOD route category " + suffix, categoryDepartment, Priority.MEDIUM, false, false));
+		User student = new User("No HOD Student " + suffix,
+				"no-hod-student-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("NoHodStudent@123"), Role.USER);
+		student.setDepartment(studentDepartment);
+		student.setEmailVerified(true);
+		userRepository.save(student);
+		String studentToken = login(student.getEmail(), "NoHodStudent@123", "accessToken");
+
+		mockMvc.perform(post("/api/v1/complaints")
+						.header("Authorization", "Bearer " + studentToken)
+						.contentType(APPLICATION_JSON)
+						.content("{\"title\":\"HOD complaint\",\"description\":\"Please review\","
+								+ "\"categoryId\":" + category.getId()
+								+ ",\"locationId\":null,\"busNumber\":null,\"route\":null,"
+								+ "\"stop\":null,\"priority\":\"MEDIUM\",\"shared\":false,"
+								+ "\"routingType\":\"DEPARTMENT_HOD\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value("DEPARTMENT_HOD_UNAVAILABLE"));
+	}
+
+	@Test
+	void departmentAdminComplaintListIsScopedToItsDepartment() throws Exception {
+		Complaint inDepartment = assignedTestComplaint("hod-scope");
+		Complaint otherDepartment = assignedTestComplaint("other-scope");
+		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+		User departmentAdmin = new User("Scoped HOD " + suffix,
+				"scoped-hod-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("DepartmentHod@123"), Role.ADMIN);
+		departmentAdmin.setDepartment(inDepartment.getDepartment());
+		userRepository.save(departmentAdmin);
+		String adminToken = login(departmentAdmin.getEmail(), "DepartmentHod@123", "accessToken");
+
+		mockMvc.perform(get("/api/v1/admin/complaints")
+						.header("Authorization", "Bearer " + adminToken)
+						.param("departmentId", otherDepartment.getDepartment().getId().toString()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.totalElements").value(1))
+				.andExpect(jsonPath("$.data.items[0].trackingId").value(inDepartment.getTrackingId()));
+	}
+
+	@Test
 	void complainantTimelineShowsForwardedAssigneeByName() throws Exception {
 		Complaint complaint = assignedTestComplaint("forward-name");
 		String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -363,18 +515,24 @@ class CampusResolveApplicationTests {
 	void superAdminCanImportStudentsAndStudentsCanChangePassword() throws Exception {
 		String suffix = UUID.randomUUID().toString().substring(0, 8);
 		String email = "bulk-" + suffix + "@example.test";
+		Department studentDepartment = departmentRepository.save(new Department(
+				"Imported Student Department " + suffix,
+				"IS" + suffix.substring(0, 6).toUpperCase(), false));
 		String superAdminToken = login("superadmin@campus.test", "accessToken");
 
 		mockMvc.perform(post("/api/v1/super-admin/users/import")
 						.header("Authorization", "Bearer " + superAdminToken)
 						.contentType(APPLICATION_JSON)
-						.content("{\"emails\":[\"" + email + "\"]}"))
+						.content("{\"emails\":[\"" + email + "\"],"
+								+ "\"departmentId\":" + studentDepartment.getId() + "}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.importedCount").value(1))
 				.andExpect(jsonPath("$.data.alreadyRegisteredCount").value(0));
 
 		User importedUser = userRepository.findByEmail(email).orElseThrow();
 		org.junit.jupiter.api.Assertions.assertEquals(Role.USER, importedUser.getRole());
+		org.junit.jupiter.api.Assertions.assertEquals(studentDepartment.getId(),
+				importedUser.getDepartment().getId());
 		org.junit.jupiter.api.Assertions.assertTrue(importedUser.isEmailVerified());
 
 		String studentToken = login(email, "TestStudentPassword@123", "accessToken");
