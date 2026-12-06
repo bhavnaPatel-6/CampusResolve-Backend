@@ -13,7 +13,6 @@ import com.campusResolve.enums.Priority;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -22,7 +21,6 @@ import java.util.List;
 import java.util.Optional;
 import java.time.Instant;
 import org.springframework.data.domain.PageRequest;
-import jakarta.persistence.LockModeType;
 
 public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
     Optional<Complaint> findByTrackingId(String trackingId);
@@ -409,11 +407,9 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
                                          @Param("superAdmin") boolean superAdmin,
                                          Pageable pageable);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select c from Complaint c where c.id = :complaintId")
+    @Query(value = "select * from complaints where id = :complaintId for update", nativeQuery = true)
     Optional<Complaint> findByIdForUpdate(@Param("complaintId") Long complaintId);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select c from Complaint c where c.trackingId = :trackingId")
+    @Query(value = "select * from complaints where tracking_id = :trackingId for update", nativeQuery = true)
     Optional<Complaint> findByTrackingIdForUpdate(@Param("trackingId") String trackingId);
 }
