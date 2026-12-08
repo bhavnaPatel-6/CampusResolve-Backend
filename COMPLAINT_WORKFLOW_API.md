@@ -116,6 +116,14 @@ The response includes the assigned person's name and role (`assigneeName`,
 | `GET /complaints/{complaintId}/attachments` | Complaint viewer | Lists attachments for a complaint the caller can view. |
 | `POST /complaints/{complaintId}/attachments` | Complaint viewer; proof upload is staff-only | Upload multipart field `file`; set `purpose=COMPLAINT_EVIDENCE` for the submitted/before photo or `purpose=RESOLUTION_PROOF` for the after photo. |
 
+Cloudinary can be selected with `APP_STORAGE_PROVIDER=cloudinary` and the server
+environment variables `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and
+`CLOUDINARY_API_SECRET`. The API secret must not be sent to the Flutter client.
+`GET /attachments/{attachmentId}/download` returns a signed URL for an authenticated
+Cloudinary asset. That URL does not expire automatically, so treat it as private.
+The database stores attachment metadata and a storage key; the upload response
+contract does not expose a Cloudinary public ID.
+
 The resolution API requires at least one complaint-evidence photo and a
 resolution-proof photo uploaded after the current work cycle begins. The ETA
 is also available as `resolutionDueAt` in complaint details. Campus-level
