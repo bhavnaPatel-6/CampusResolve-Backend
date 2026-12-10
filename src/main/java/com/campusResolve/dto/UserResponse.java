@@ -3,12 +3,15 @@ package com.campusResolve.dto;
 import com.campusResolve.entity.User;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.Role;
+import com.campusResolve.enums.StudentCategory;
+import java.util.List;
 
 public record UserResponse(Long id, String name, String email, String collegeId,
                            String branch, String yearOfStudy, Role role,
                            Long campusId, String campusName, Long departmentId, String departmentName,
                            Boolean availableForAssignment, AccountStatus accountStatus,
-                           boolean emailVerified) {
+                           boolean emailVerified, String mobileNumber, StudentCategory studentCategory,
+                           List<DepartmentResponse> assignedDepartments, boolean allDepartments) {
 
     public static UserResponse from(User u) {
         Long campusId = u.getCampus() == null ? null : u.getCampus().getId();
@@ -20,6 +23,10 @@ public record UserResponse(Long id, String name, String email, String collegeId,
         return new UserResponse(u.getId(), u.getName(), u.getEmail(), u.getCollegeId(),
                 u.getBranch(), u.getYearOfStudy(), u.getRole(),
                 campusId, campusName, departmentId, departmentName, availableForAssignment,
-                u.getAccountStatus(), u.isEmailVerified());
+                u.getAccountStatus(), u.isEmailVerified(), u.getMobileNumber(),
+                u.getStudentCategory(),
+                u.getAssignedDepartments().stream().map(DepartmentResponse::from).sorted(
+                        (a, b) -> a.name().compareToIgnoreCase(b.name())).toList(),
+                u.hasAllDepartments());
     }
 }

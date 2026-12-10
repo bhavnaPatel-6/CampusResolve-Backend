@@ -1,4 +1,4 @@
-u are services:
+services:
   - type: web
     name: campusresolve-api
     runtime: docker

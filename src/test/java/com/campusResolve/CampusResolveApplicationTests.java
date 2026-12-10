@@ -6,6 +6,7 @@ import com.campusResolve.entity.Complaint;
 import com.campusResolve.entity.Department;
 import com.campusResolve.entity.Location;
 import com.campusResolve.entity.User;
+import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.LocationType;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
@@ -14,6 +15,7 @@ import com.campusResolve.repository.CategoryRepository;
 import com.campusResolve.repository.ComplaintRepository;
 import com.campusResolve.repository.DepartmentRepository;
 import com.campusResolve.repository.LocationRepository;
+import com.campusResolve.repository.ComplaintStatusHistoryRepository;
 import com.campusResolve.repository.UserRepository;
 import com.campusResolve.security.JWTService;
 import org.junit.jupiter.api.Test;
@@ -34,7 +36,9 @@ import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -73,6 +77,9 @@ class CampusResolveApplicationTests {
 
 	@Autowired
 	private ComplaintRepository complaintRepository;
+
+	@Autowired
+	private ComplaintStatusHistoryRepository complaintHistoryRepository;
 
 	@Autowired
 	private JWTService jwtService;
@@ -319,6 +326,8 @@ class CampusResolveApplicationTests {
 				passwordEncoder.encode("DepartmentHod@123"), Role.ADMIN);
 		hod.setDepartment(studentDepartment);
 		hod = userRepository.save(hod);
+		studentDepartment.setDefaultResponsibleAdmin(hod);
+		departmentRepository.save(studentDepartment);
 
 		String superAdminToken = login("superadmin@campus.test", "accessToken");
 		mockMvc.perform(post("/api/v1/super-admin/users")
@@ -328,7 +337,7 @@ class CampusResolveApplicationTests {
 								+ suffix.toLowerCase() + "@campus.test\","
 								+ "\"password\":\"DuplicateHod@123\",\"role\":\"ADMIN\","
 								+ "\"departmentId\":" + studentDepartment.getId() + "}"))
-				.andExpect(status().isConflict());
+				.andExpect(status().isOk());
 
 		User supervisor = new User("Category Supervisor " + suffix,
 				"category-supervisor-" + suffix.toLowerCase() + "@campus.test",
@@ -395,6 +404,136 @@ class CampusResolveApplicationTests {
 	}
 
 	@Test
+	void deletingUserDisablesAccountAndUnassignsComplaintsWithoutDeletingHistory() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		Department department = departmentRepository.save(new Department(
+				"Delete Department " + suffix, "D" + suffix.toUpperCase(), false));
+		User target = new User("Target Supervisor", "delete-" + suffix + "@campus.test",
+				passwordEncoder.encode("TargetPassword@123"), Role.SUPERVISOR);
+		target.setDepartment(department);
+		target = userRepository.save(target);
+		Complaint complaint = assignedTestComplaint("delete");
+		complaint.setAssignedSupervisor(target);
+		complaint = complaintRepository.save(complaint);
+
+		String token = login("superadmin@campus.test", "accessToken");
+		mockMvc.perform(delete("/api/v1/super-admin/users/" + target.getId())
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk());
+
+		assertTrue(userRepository.findById(target.getId()).isPresent());
+		assertTrue(userRepository.findById(target.getId()).orElseThrow().getAccountStatus()
+				== AccountStatus.DISABLED);
+		assertTrue(complaintRepository.findById(complaint.getId()).orElseThrow()
+				.getAssignedSupervisor() == null);
+		assertTrue(complaintHistoryRepository.findByComplaintIdOrderByCreatedAtAsc(complaint.getId())
+				.stream().anyMatch(history -> history.getNote().contains("returned to the unassigned queue")));
+	}
+
+	@Test
+	void superAdminCannotDeleteOwnAccount() throws Exception {
+		User superAdmin = userRepository.findByEmail("superadmin@campus.test").orElseThrow();
+		String token = login("superadmin@campus.test", "accessToken");
+
+		mockMvc.perform(delete("/api/v1/super-admin/users/" + superAdmin.getId())
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code").value("CANNOT_DISABLE_SELF"));
+		assertTrue(userRepository.findById(superAdmin.getId()).orElseThrow().getAccountStatus()
+				== AccountStatus.ACTIVE);
+	}
+
+	@Test
+	void superAdminManagementEndpointsSupportUserAssignmentsAndDefaultAdmin() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+		Department department = departmentRepository.save(new Department(
+				"Management Department " + suffix, "M" + suffix, false));
+		String token = login("superadmin@campus.test", "accessToken");
+		String adminEmail = "managed-admin-" + suffix.toLowerCase() + "@campus.test";
+
+		String createResponse = mockMvc.perform(post("/api/v1/super-admin/users")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"name\":\"Managed Admin\",\"email\":\"" + adminEmail
+								+ "\",\"password\":\"ManagedAdmin@123\",\"role\":\"ADMIN\","
+								+ "\"departmentIds\":[" + department.getId() + "],"
+								+ "\"allDepartments\":false}"))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+		Integer adminId = JsonPath.read(createResponse, "$.data.id");
+
+		mockMvc.perform(get("/api/v1/super-admin/users")
+						.header("Authorization", "Bearer " + token)
+						.param("search", "Managed Admin")
+						.param("role", "ADMIN")
+						.param("status", "ACTIVE")
+						.param("departmentId", department.getId().toString()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].id").value(hasItem(adminId)));
+		mockMvc.perform(get("/api/v1/super-admin/admins")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk());
+
+		mockMvc.perform(put("/api/v1/super-admin/users/" + adminId)
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"name\":\"Updated Managed Admin\",\"departmentIds\":["
+								+ department.getId() + "],\"allDepartments\":false}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.name").value("Updated Managed Admin"));
+		mockMvc.perform(get("/api/v1/super-admin/admins/" + adminId + "/departments")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.departmentIds").value(hasItem(department.getId().intValue())));
+		mockMvc.perform(put("/api/v1/super-admin/admins/" + adminId + "/departments")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"departmentIds\":[" + department.getId()
+								+ "],\"allDepartments\":false}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(put("/api/v1/super-admin/departments/" + department.getId() + "/default-admin")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"adminId\":" + adminId + "}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.defaultResponsibleAdminId").value(adminId));
+		mockMvc.perform(get("/api/v1/super-admin/departments/" + department.getId() + "/default-admin")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.defaultResponsibleAdminName").value("Updated Managed Admin"));
+
+		mockMvc.perform(put("/api/v1/super-admin/users/" + adminId + "/role")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"role\":\"ADMIN\",\"departmentIds\":[" + department.getId()
+								+ "],\"allDepartments\":false}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(patch("/api/v1/super-admin/users/" + adminId + "/status")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"accountStatus\":\"SUSPENDED\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.accountStatus").value("SUSPENDED"));
+		mockMvc.perform(patch("/api/v1/super-admin/users/" + adminId + "/status")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"accountStatus\":\"ACTIVE\"}"))
+				.andExpect(status().isOk());
+
+		String supervisorEmail = "managed-supervisor-" + suffix.toLowerCase() + "@campus.test";
+		mockMvc.perform(post("/api/v1/super-admin/users")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"name\":\"Managed Supervisor\",\"email\":\"" + supervisorEmail
+								+ "\",\"password\":\"ManagedSupervisor@123\",\"role\":\"SUPERVISOR\","
+								+ "\"departmentIds\":[" + department.getId() + "]}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(get("/api/v1/super-admin/supervisors")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk());
+	}
+
+	@Test
 	void hodRouteRejectsSubmissionWhenUserDepartmentHasNoActiveHod() throws Exception {
 		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
 		Department studentDepartment = departmentRepository.save(new Department(
@@ -424,9 +563,13 @@ class CampusResolveApplicationTests {
 	}
 
 	@Test
-	void departmentAdminComplaintListIsScopedToItsDepartment() throws Exception {
+	void departmentAdminComplaintListIncludesOwnHodAndGeneralComplaints() throws Exception {
 		Complaint inDepartment = assignedTestComplaint("hod-scope");
 		Complaint otherDepartment = assignedTestComplaint("other-scope");
+		inDepartment.setRoutingType(com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD);
+		otherDepartment.setRoutingType(com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD);
+		complaintRepository.save(inDepartment);
+		complaintRepository.save(otherDepartment);
 		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
 		User departmentAdmin = new User("Scoped HOD " + suffix,
 				"scoped-hod-" + suffix.toLowerCase() + "@campus.test",
@@ -439,8 +582,50 @@ class CampusResolveApplicationTests {
 						.header("Authorization", "Bearer " + adminToken)
 						.param("departmentId", otherDepartment.getDepartment().getId().toString()))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.totalElements").value(1))
-				.andExpect(jsonPath("$.data.items[0].trackingId").value(inDepartment.getTrackingId()));
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(inDepartment.getTrackingId())))
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(not(hasItem(otherDepartment.getTrackingId()))));
+	}
+
+	@Test
+	void adminComplaintScopeSupportsMultipleAndAllDepartmentAssignments() throws Exception {
+		Complaint first = assignedTestComplaint("multi-admin-a");
+		Complaint second = assignedTestComplaint("multi-admin-b");
+		Complaint third = assignedTestComplaint("multi-admin-c");
+		for (Complaint complaint : java.util.List.of(first, second, third)) {
+			complaint.setRoutingType(com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD);
+			complaintRepository.save(complaint);
+		}
+
+		String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+		User selectedAdmin = new User("Selected Admin " + suffix,
+				"selected-admin-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("DepartmentHod@123"), Role.ADMIN);
+		selectedAdmin.setAssignedDepartments(new java.util.HashSet<>(
+				java.util.List.of(first.getDepartment(), second.getDepartment())));
+		selectedAdmin = userRepository.save(selectedAdmin);
+		String selectedToken = login(selectedAdmin.getEmail(), "DepartmentHod@123", "accessToken");
+
+		mockMvc.perform(get("/api/v1/admin/complaints")
+						.header("Authorization", "Bearer " + selectedToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(first.getTrackingId())))
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(second.getTrackingId())))
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(not(hasItem(third.getTrackingId()))));
+
+		User allDepartmentsAdmin = new User("All Departments Admin " + suffix,
+				"all-departments-" + suffix.toLowerCase() + "@campus.test",
+				passwordEncoder.encode("DepartmentHod@123"), Role.ADMIN);
+		allDepartmentsAdmin.setAllDepartments(true);
+		allDepartmentsAdmin = userRepository.save(allDepartmentsAdmin);
+		String allDepartmentsToken = login(
+				allDepartmentsAdmin.getEmail(), "DepartmentHod@123", "accessToken");
+
+		mockMvc.perform(get("/api/v1/admin/complaints")
+						.header("Authorization", "Bearer " + allDepartmentsToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(first.getTrackingId())))
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(second.getTrackingId())))
+				.andExpect(jsonPath("$.data.items[*].trackingId").value(hasItem(third.getTrackingId())));
 	}
 
 	@Test

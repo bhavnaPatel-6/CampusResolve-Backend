@@ -79,6 +79,55 @@ class ComplaintServiceTest {
     }
 
     @Test
+    void normalAdminCannotViewDepartmentHodComplaint() {
+        Department department = department();
+        Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        Complaint hodComplaint = new Complaint("Title", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        hodComplaint.setRoutingType(ComplaintRoutingType.DEPARTMENT_HOD);
+        when(complaintRepository.findById(4L)).thenReturn(Optional.of(hodComplaint));
+        when(userRepository.findById(7L)).thenReturn(Optional.of(
+                new User("Normal Admin", "admin@example.test", "hash", Role.ADMIN)));
+
+        assertThrows(AppException.class, () -> complaintService.findViewable(
+                4L, new AuthUser(7L, "admin@example.test", Role.ADMIN)));
+
+        Complaint generalComplaint = new Complaint("General", "Description", category, department, null,
+                Priority.MEDIUM, owner, Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        generalComplaint.setRoutingType(ComplaintRoutingType.SUPERVISOR);
+        when(complaintRepository.findById(5L)).thenReturn(Optional.of(generalComplaint));
+        assertNotNull(complaintService.findViewable(
+                5L, new AuthUser(7L, "admin@example.test", Role.ADMIN)));
+    }
+
+    @Test
+    void departmentHodCanViewOwnHodAndGeneralComplaints() {
+        Department csDepartment = department();
+        Category csCategory = new Category("CS issue", csDepartment, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        User hod = new User("CS HOD", "cs-hod@example.test", "hash", Role.ADMIN);
+        hod.setDepartment(csDepartment);
+        when(userRepository.findById(8L)).thenReturn(Optional.of(hod));
+
+        Complaint ownHodComplaint = new Complaint("CS complaint", "Description", csCategory,
+                csDepartment, null, Priority.MEDIUM, owner,
+                Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        ownHodComplaint.setRoutingType(ComplaintRoutingType.DEPARTMENT_HOD);
+        when(complaintRepository.findById(4L)).thenReturn(Optional.of(ownHodComplaint));
+        assertNotNull(complaintService.findViewable(
+                4L, new AuthUser(8L, "cs-hod@example.test", Role.ADMIN)));
+
+        Complaint generalComplaint = new Complaint("General complaint", "Description", csCategory,
+                csDepartment, null, Priority.MEDIUM, owner,
+                Instant.now().plusSeconds(60), Instant.now().plusSeconds(600));
+        generalComplaint.setRoutingType(ComplaintRoutingType.SUPERVISOR);
+        when(complaintRepository.findById(5L)).thenReturn(Optional.of(generalComplaint));
+        assertNotNull(complaintService.findViewable(
+                5L, new AuthUser(8L, "cs-hod@example.test", Role.ADMIN)));
+    }
+
+    @Test
     void createsStandardComplaintAndAssignsAvailableSupervisor() {
         Department department = department();
         Category category = new Category("General issue", department, Priority.MEDIUM, false, false);
@@ -99,6 +148,54 @@ class ComplaintServiceTest {
         assertEquals("Supervisor", response.assigneeName());
         assertEquals(Role.SUPERVISOR, response.assigneeRole());
         assertEquals(ComplaintRoutingType.SUPERVISOR, response.routingType());
+    }
+
+    @Test
+    void sharedInfrastructureComplaintsRouteOnlyToGeneralSupervisor() {
+        Department department = mock(Department.class);
+        when(department.getId()).thenReturn(99L);
+        when(department.getName()).thenReturn("Water and Plumbing");
+        when(department.isRestricted()).thenReturn(false);
+        Category category = new Category("Water issue", department, Priority.MEDIUM, false, false);
+        User owner = new User("Student", "student@example.test", "hash", Role.USER);
+        User departmentSupervisor = mock(User.class);
+        when(departmentSupervisor.getId()).thenReturn(2L);
+        when(departmentSupervisor.getName()).thenReturn("Plumbing Supervisor");
+        when(departmentSupervisor.getRole()).thenReturn(Role.SUPERVISOR);
+        when(departmentSupervisor.getDepartment()).thenReturn(department);
+        when(departmentSupervisor.getAssignedDepartments()).thenReturn(new java.util.HashSet<>());
+        when(departmentSupervisor.isAvailableForAssignment()).thenReturn(true);
+        User generalSupervisor = mock(User.class);
+        when(generalSupervisor.getId()).thenReturn(3L);
+        when(generalSupervisor.getName()).thenReturn("General Supervisor");
+        when(generalSupervisor.getRole()).thenReturn(Role.SUPERVISOR);
+        when(generalSupervisor.getDepartment()).thenReturn(null);
+        java.util.Set<Department> generalDepartments = new java.util.HashSet<>();
+        for (String name : List.of("Water and Plumbing", "Civil and Infrastructure",
+                "Housekeeping and Sanitation", "Security and Campus Safety")) {
+            Department assigned = name.equals("Water and Plumbing") ? department : mock(Department.class);
+            when(assigned.getName()).thenReturn(name);
+            generalDepartments.add(assigned);
+        }
+        when(generalSupervisor.getAssignedDepartments()).thenReturn(generalDepartments);
+        when(generalSupervisor.isAvailableForAssignment()).thenReturn(true);
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE))
+                .thenReturn(List.of(departmentSupervisor, generalSupervisor));
+        when(complaintRepository.countByAssignedSupervisorIdAndStatusNotIn(
+                any(Long.class), anyCollection())).thenReturn(0L);
+        when(slaRuleRepository.findByPriority(Priority.MEDIUM))
+                .thenReturn(Optional.of(new SlaRule(Priority.MEDIUM, 60, 480)));
+
+        var response = complaintService.create(
+                new CreateComplaintRequest("Title", "Description", 2L, null,
+                        null, null, null, null), 1L);
+
+        assertEquals(ComplaintStatus.ASSIGNED, response.status());
+        assertEquals("General Supervisor", response.assigneeName());
+        assertEquals(Role.SUPERVISOR, response.assigneeRole());
     }
 
     @Test
@@ -129,6 +226,7 @@ class ComplaintServiceTest {
         owner.setDepartment(studentDepartment);
         User departmentHead = new User("Department HOD", "hod@example.test", "hash", Role.ADMIN);
         departmentHead.setDepartment(studentDepartment);
+        when(studentDepartment.getDefaultResponsibleAdmin()).thenReturn(departmentHead);
         when(userRepository.findById(1L)).thenReturn(Optional.of(owner));
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
         when(userRepository.findByDepartmentIdAndRoleAndAccountStatus(

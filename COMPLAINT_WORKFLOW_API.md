@@ -10,8 +10,9 @@ access token; roles are listed per route.
 Requires the logged-in user's bearer access token. Returns the same profile
 fields included as `user` in the login response: `id`, `name`, `email`,
 `collegeId`, `branch`, `yearOfStudy`, `role`, `campusId`, `campusName`, `departmentId`,
-`departmentName`, `availableForAssignment`, `accountStatus`, and
-`emailVerified`. Department fields are `null` when no department is assigned;
+`departmentName`, `availableForAssignment`, `accountStatus`, `emailVerified`,
+`mobileNumber`, `studentCategory`, `assignedDepartments`, and `allDepartments`.
+Department fields are `null` when no department is assigned;
 `availableForAssignment` is populated for Supervisors and `null` for other
 roles. Passwords and password hashes are never returned.
 
@@ -21,14 +22,15 @@ This route is only available to the logged-in student; `yearOfStudy` is a text
 label such as `First Year` or `Second Year`. `branch` is the student's academic
 program/branch, not the complaint-routing department.
 
-The `collegeId` field can be null because current student-import and user
-management APIs do not set it. Accounts need a department assignment to show a
-Supervisor's department here.
+For students, `collegeId` contains their roll number and can be null when a
+legacy account has no roll number. Accounts need a department assignment to
+show a Supervisor's department here.
 
 Students/faculty accounts keep the `USER` role. Super Admin can set their
 department during user creation or bulk import (`departmentId`); users cannot
-change their own department. Each department has one active `ADMIN` account,
-which acts as its HOD.
+change their own department. A department may have multiple active `ADMIN`
+accounts. Super Admin designates one default responsible Admin per department
+for direct HOD routing. Admins can be assigned one, multiple, or all departments.
 
 ## Campus locations
 
@@ -75,8 +77,9 @@ remain institution-wide and include the per-department breach breakdown.
 - `DEPARTMENT_HOD`: Send directly to the active HOD (`ADMIN`) for the
   complainant's own department. Students and faculty both use this option.
   The complaint's routing department is taken from the user's account, not
-  from the selected category. The user must have a department and an active
-  HOD; otherwise submission is rejected with `HOD_DEPARTMENT_REQUIRED` or
+  from the selected category. The user must have a department and the
+  department must have an active default responsible Admin; otherwise
+  submission is rejected with `HOD_DEPARTMENT_REQUIRED` or
   `DEPARTMENT_HOD_UNAVAILABLE`.
 - `SUPERVISOR`: Route by the selected category's department. The system
   auto-assigns an available Supervisor with the lowest active workload. If
@@ -115,6 +118,20 @@ The response includes the assigned person's name and role (`assigneeName`,
 | `GET /public/status` | Public | Returns institution totals and campus aggregates without complaint or reporter details. |
 | `GET /complaints/{complaintId}/attachments` | Complaint viewer | Lists attachments for a complaint the caller can view. |
 | `POST /complaints/{complaintId}/attachments` | Complaint viewer; proof upload is staff-only | Upload multipart field `file`; set `purpose=COMPLAINT_EVIDENCE` for the submitted/before photo or `purpose=RESOLUTION_PROOF` for the after photo. |
+
+Normal `SUPERVISOR` routing for Water and Plumbing, Civil and Infrastructure,
+Housekeeping and Sanitation, and Security and Campus Safety uses the Supervisor
+assigned to all four departments. Hostel Administration uses its assigned
+departmental Supervisor. Supervisors can be assigned to multiple departments
+and do not need to be paired with an Admin.
+
+Normal Admins see general `SUPERVISOR` complaints from unrestricted departments
+but not direct `DEPARTMENT_HOD` complaints. An Admin assigned to selected
+departments sees those general complaints plus direct HOD complaints in each
+assigned department. An Admin with all-department access sees all direct HOD
+complaints as well. Restricted departments remain visible only to Admins with
+access to that department. Super Admins see every complaint. Complaint
+management actions enforce the same visibility scope.
 
 Cloudinary can be selected with `APP_STORAGE_PROVIDER=cloudinary` and the server
 environment variables `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and

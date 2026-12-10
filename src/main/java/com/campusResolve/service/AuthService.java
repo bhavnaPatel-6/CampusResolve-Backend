@@ -109,6 +109,13 @@ public class AuthService {
                 .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "User not found"));
         user.setBranch(request.branch().trim());
         user.setYearOfStudy(request.yearOfStudy().trim());
+        if (request.mobileNumber() != null) {
+            user.setMobileNumber(request.mobileNumber().trim());
+        }
+        if (request.studentCategory() != null) {
+            throw AppException.forbidden("STUDENT_CATEGORY_UPDATE_NOT_ALLOWED",
+                    "Only a Super Admin can update student category");
+        }
         return UserResponse.from(userRepository.save(user));
     }
 

@@ -21,6 +21,10 @@ public class Department {
 
     private boolean active = true;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "default_responsible_admin_id")
+    private User defaultResponsibleAdmin;
+
     protected Department() {
     }
 
@@ -35,10 +39,12 @@ public class Department {
     public String getCode() { return code; }
     public boolean isRestricted() { return restricted; }
     public boolean isActive() { return active; }
+    public User getDefaultResponsibleAdmin() { return defaultResponsibleAdmin; }
     public void update(String name, String code, boolean restricted) {
         this.name = name;
         this.code = code;
         this.restricted = restricted;
     }
     public void setActive(boolean active) { this.active = active; }
+    public void setDefaultResponsibleAdmin(User admin) { this.defaultResponsibleAdmin = admin; }
 }

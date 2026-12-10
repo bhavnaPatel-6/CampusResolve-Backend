@@ -10,6 +10,7 @@ import com.campusResolve.dto.DepartmentBreachAggregate;
 import com.campusResolve.dto.MonthlyComplaintAggregate;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
+import com.campusResolve.enums.ComplaintRoutingType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -26,6 +27,7 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
     Optional<Complaint> findByTrackingId(String trackingId);
     List<Complaint> findByAssignedSupervisorIsNullAndStatusInOrderByCreatedAtAsc(Collection<ComplaintStatus> statuses);
     List<Complaint> findByAssignedSupervisorIdAndStatusInOrderByCreatedAtAsc(Long userId, Collection<ComplaintStatus> statuses);
+    List<Complaint> findByAssignedSupervisorId(Long userId);
     long countByAssignedSupervisorIdAndStatusNotIn(Long userId, Collection<ComplaintStatus> statuses);
     long countByAssignedSupervisorIdAndStatusIn(Long userId, Collection<ComplaintStatus> statuses);
     List<Complaint> findByStatusIn(Collection<ComplaintStatus> statuses);
@@ -192,8 +194,10 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
                     and c.responseDueAt <= :dueBefore)
                    or (c.resolutionDueAt > :now and c.resolutionDueAt <= :dueBefore))
               and (:superAdmin = true or
-                   (:departmentId is null and c.department.restricted = false) or
-                   (:departmentId is not null and c.department.id = :departmentId))
+                   ((c.routingType = com.campusResolve.enums.ComplaintRoutingType.SUPERVISOR
+                     and c.department.restricted = false)
+                    or (c.routingType = com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD
+                        and (:allDepartments = true or c.department.id in :departmentIds))))
             order by case
                 when c.firstResponseAt is null and c.responseDueAt <= c.resolutionDueAt
                 then c.responseDueAt else c.resolutionDueAt end asc
@@ -201,8 +205,9 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
     Page<Complaint> findAdminAtRisk(@Param("openStatuses") Collection<ComplaintStatus> openStatuses,
                                     @Param("now") Instant now,
                                     @Param("dueBefore") Instant dueBefore,
-                                    @Param("departmentId") Long departmentId,
+                                    @Param("departmentIds") Collection<Long> departmentIds,
                                     @Param("superAdmin") boolean superAdmin,
+                                    @Param("allDepartments") boolean allDepartments,
                                     Pageable pageable);
 
     @Query("""
@@ -340,15 +345,18 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
               and (:status is null or c.status = :status)
               and (:priority is null or c.priority = :priority)
               and (:superAdmin = true or
-                   (:departmentId is null and c.department.restricted = false) or
-                   (:departmentId is not null and c.department.id = :departmentId))
+                   ((c.routingType = com.campusResolve.enums.ComplaintRoutingType.SUPERVISOR
+                     and c.department.restricted = false)
+                    or (c.routingType = com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD
+                        and (:allDepartments = true or c.department.id in :departmentIds))))
             order by c.createdAt asc
             """)
     Page<Complaint> findAdminUnassigned(@Param("openStatuses") Collection<ComplaintStatus> openStatuses,
                                          @Param("status") ComplaintStatus status,
                                          @Param("priority") Priority priority,
-                                         @Param("departmentId") Long departmentId,
+                                         @Param("departmentIds") Collection<Long> departmentIds,
                                          @Param("superAdmin") boolean superAdmin,
+                                         @Param("allDepartments") boolean allDepartments,
                                          Pageable pageable);
 
     @Query("""
@@ -358,28 +366,39 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
               and (:status is null or c.status = :status)
               and (:priority is null or c.priority = :priority)
               and (:superAdmin = true or
-                   (:departmentId is null and c.department.restricted = false) or
-                   (:departmentId is not null and c.department.id = :departmentId))
+                   ((c.routingType = com.campusResolve.enums.ComplaintRoutingType.SUPERVISOR
+                     and c.department.restricted = false)
+                    or (c.routingType = com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD
+                        and (:allDepartments = true or c.department.id in :departmentIds))))
             order by c.createdAt asc
             """)
     Page<Complaint> findAdminAssigned(@Param("assigneeId") Long assigneeId,
                                       @Param("openStatuses") Collection<ComplaintStatus> openStatuses,
                                       @Param("status") ComplaintStatus status,
                                       @Param("priority") Priority priority,
-                                      @Param("departmentId") Long departmentId,
+                                      @Param("departmentIds") Collection<Long> departmentIds,
                                       @Param("superAdmin") boolean superAdmin,
+                                      @Param("allDepartments") boolean allDepartments,
                                       Pageable pageable);
 
     @Query("""
             select c from Complaint c
-            where (:departmentId is null or c.department.id = :departmentId)
+            where (:departmentFilter is null or c.department.id = :departmentFilter)
               and (:status is null or c.status = :status)
               and (:priority is null or c.priority = :priority)
+              and (:superAdmin = true or
+                   ((c.routingType = com.campusResolve.enums.ComplaintRoutingType.SUPERVISOR
+                     and c.department.restricted = false)
+                    or (c.routingType = com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD
+                        and (:allDepartments = true or c.department.id in :departmentIds))))
             order by c.createdAt desc
             """)
-    Page<Complaint> findAdminDepartmentComplaints(@Param("departmentId") Long departmentId,
+    Page<Complaint> findAdminDepartmentComplaints(@Param("departmentFilter") Long departmentFilter,
+                                                  @Param("departmentIds") Collection<Long> departmentIds,
                                                   @Param("status") ComplaintStatus status,
                                                   @Param("priority") Priority priority,
+                                                  @Param("superAdmin") boolean superAdmin,
+                                                  @Param("allDepartments") boolean allDepartments,
                                                   Pageable pageable);
 
     @Query("""
@@ -398,13 +417,16 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
             select c from Complaint c
             where c.status in :reviewStatuses
               and (:superAdmin = true or
-                   (:departmentId is null and c.department.restricted = false) or
-                   (:departmentId is not null and c.department.id = :departmentId))
+                   ((c.routingType = com.campusResolve.enums.ComplaintRoutingType.SUPERVISOR
+                     and c.department.restricted = false)
+                    or (c.routingType = com.campusResolve.enums.ComplaintRoutingType.DEPARTMENT_HOD
+                        and (:allDepartments = true or c.department.id in :departmentIds))))
             order by c.updatedAt desc, c.createdAt desc
             """)
     Page<Complaint> findAdminReviewQueue(@Param("reviewStatuses") Collection<ComplaintStatus> reviewStatuses,
-                                         @Param("departmentId") Long departmentId,
+                                        @Param("departmentIds") Collection<Long> departmentIds,
                                          @Param("superAdmin") boolean superAdmin,
+                                        @Param("allDepartments") boolean allDepartments,
                                          Pageable pageable);
 
     @Query(value = "select * from complaints where id = :complaintId for update", nativeQuery = true)

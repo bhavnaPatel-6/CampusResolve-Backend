@@ -71,3 +71,29 @@ The shared initial password increases the risk of account takeover until each
 student changes it. Changing `STUDENT_INITIAL_PASSWORD` only affects future
 imports; it does not change passwords already stored for existing accounts.
 Avoid reusing it as an administrator password.
+
+## Student management and category
+
+For user lifecycle, Admin/Supervisor department access, and default
+responsible Admin assignment, see [Super Admin management APIs](./SUPER_ADMIN_MANAGEMENT.md).
+
+Super Admin APIs are available at:
+
+- `GET /api/v1/super-admin/students`
+- `GET /api/v1/super-admin/students/summary`
+- `POST /api/v1/super-admin/students`
+- `PUT /api/v1/super-admin/students/{studentId}`
+- `PATCH /api/v1/super-admin/students/{studentId}/category`
+- `POST /api/v1/super-admin/students/import/validate`
+- `POST /api/v1/super-admin/students/import/confirm`
+- `GET /api/v1/super-admin/students/import/{batchId}/errors`
+
+Spreadsheet validation and confirmation accept multipart field `file` and only
+support `.xlsx` and `.csv`. Columns use: Student Name, Roll Number, Email,
+Mobile Number, Branch, Academic Year, Campus, and Student Category. Student
+Category must be `DAY_SCHOLAR` or `HOSTELER`.
+
+`GET /api/v1/auth/me` and login/profile responses include `collegeId` as the
+roll number, plus `mobileNumber` and `studentCategory`. A student with
+`DAY_SCHOLAR` category cannot submit a complaint to Hostel Administration.
+This is enforced by the backend, not only by the Flutter application.

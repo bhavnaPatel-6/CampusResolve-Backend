@@ -5,6 +5,8 @@ import com.campusResolve.enums.Role;
 import jakarta.persistence.*;
 
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.Set;
 
 @Entity
 @Table(name = "users")
@@ -42,10 +44,27 @@ public class User {
     @JoinColumn(name = "campus_id")
     private Location campus;
 
-    // Sirf ADMIN ke liye: kaunsa department manage karta hai (null = sab)
+    // Legacy primary department; all-department access is stored separately.
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "department_id")
     private Department department;
+
+    @ManyToMany(fetch = FetchType.LAZY)
+    @JoinTable(
+            name = "user_departments",
+            joinColumns = @JoinColumn(name = "user_id"),
+            inverseJoinColumns = @JoinColumn(name = "department_id"))
+    private Set<Department> assignedDepartments = new HashSet<>();
+
+    @Column(name = "all_departments", nullable = false)
+    private boolean allDepartments;
+
+    @Column(name = "mobile_number", length = 20)
+    private String mobileNumber;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "student_category", length = 20)
+    private com.campusResolve.enums.StudentCategory studentCategory;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
@@ -78,6 +97,10 @@ public class User {
     public Role getRole() { return role; }
     public Location getCampus() { return campus; }
     public Department getDepartment() { return department; }
+    public Set<Department> getAssignedDepartments() { return assignedDepartments; }
+    public boolean hasAllDepartments() { return allDepartments; }
+    public String getMobileNumber() { return mobileNumber; }
+    public com.campusResolve.enums.StudentCategory getStudentCategory() { return studentCategory; }
     public AccountStatus getAccountStatus() { return accountStatus; }
     public boolean isEmailVerified() { return emailVerified; }
     public boolean isAvailableForAssignment() { return !Boolean.FALSE.equals(availableForAssignment); }
@@ -88,6 +111,14 @@ public class User {
     public void setYearOfStudy(String yearOfStudy) { this.yearOfStudy = yearOfStudy; }
     public void setCampus(Location campus) { this.campus = campus; }
     public void setDepartment(Department department) { this.department = department; }
+    public void setAssignedDepartments(Set<Department> assignedDepartments) {
+        this.assignedDepartments = assignedDepartments == null ? new HashSet<>() : assignedDepartments;
+    }
+    public void setAllDepartments(boolean allDepartments) { this.allDepartments = allDepartments; }
+    public void setMobileNumber(String mobileNumber) { this.mobileNumber = mobileNumber; }
+    public void setStudentCategory(com.campusResolve.enums.StudentCategory studentCategory) {
+        this.studentCategory = studentCategory;
+    }
     public void setEmailVerified(boolean emailVerified) { this.emailVerified = emailVerified; }
     public void setAvailableForAssignment(boolean availableForAssignment) {
         this.availableForAssignment = availableForAssignment;
@@ -96,4 +127,5 @@ public class User {
     public void setName(String name) { this.name = name; }
     public void setEmail(String email) { this.email = email; }
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
+    public void setAccountStatus(AccountStatus accountStatus) { this.accountStatus = accountStatus; }
 }

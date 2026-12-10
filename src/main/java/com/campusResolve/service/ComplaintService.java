@@ -33,6 +33,8 @@ import java.time.Year;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import com.campusResolve.enums.StudentCategory;
 
 @Service
 public class ComplaintService {
@@ -43,6 +45,11 @@ public class ComplaintService {
             ComplaintStatus.IN_PROGRESS,
             ComplaintStatus.WAITING_FOR_USER,
             ComplaintStatus.REOPENED);
+    private static final Set<String> GENERAL_INFRASTRUCTURE_DEPARTMENT_NAMES = Set.of(
+            "Water and Plumbing",
+            "Civil and Infrastructure",
+            "Housekeeping and Sanitation",
+            "Security and Campus Safety");
 
     private final ComplaintRepository complaintRepository;
     private final ComplaintAttachmentRepository attachmentRepository;
@@ -101,6 +108,12 @@ public class ComplaintService {
                 ? ComplaintRoutingType.SUPERVISOR : request.routingType();
         Department department = routingType == ComplaintRoutingType.DEPARTMENT_HOD
                 ? user.getDepartment() : category.getDepartment();
+        if (department != null
+                && "Hostel Administration".equalsIgnoreCase(department.getName())
+                && user.getStudentCategory() == StudentCategory.DAY_SCHOLAR) {
+            throw AppException.badRequest("HOSTEL_COMPLAINT_FOR_DAY_SCHOLAR",
+                    "Day scholars cannot submit complaints to Hostel Administration");
+        }
         if (routingType == ComplaintRoutingType.DEPARTMENT_HOD && department == null) {
             throw AppException.badRequest("HOD_DEPARTMENT_REQUIRED",
                     "Your account must have a department assigned to submit a complaint to its HOD");
@@ -391,9 +404,11 @@ public class ComplaintService {
     @Transactional(readOnly = true)
     public PageResponse<ComplaintResponse> adminReviewQueue(AuthUser auth, int page, int size) {
         requireAdmin(auth);
+        List<Long> departmentIds = adminDepartmentIds(auth);
+        boolean allDepartments = adminHasAllDepartments(auth);
         Page<Complaint> complaints = complaintRepository.findAdminReviewQueue(
                 List.of(ComplaintStatus.ADMIN_REVIEW, ComplaintStatus.APPEAL_PENDING),
-                adminDepartmentId(auth), auth.role() == Role.SUPER_ADMIN, pageRequest(page, size));
+                departmentIds, auth.role() == Role.SUPER_ADMIN, allDepartments, pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -547,9 +562,10 @@ public class ComplaintService {
     public PageResponse<ComplaintResponse> unassigned(AuthUser auth, ComplaintStatus status,
                                                       Priority priority, int page, int size) {
         requireAdmin(auth);
-        Long departmentId = adminDepartmentId(auth);
+        List<Long> departmentIds = adminDepartmentIds(auth);
+        boolean allDepartments = adminHasAllDepartments(auth);
         Page<Complaint> complaints = complaintRepository.findAdminUnassigned(
-                OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
+                OPEN_STATUSES, status, priority, departmentIds, auth.role() == Role.SUPER_ADMIN, allDepartments,
                 pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
@@ -559,10 +575,12 @@ public class ComplaintService {
             AuthUser auth, Long requestedDepartmentId, ComplaintStatus status, Priority priority,
             int page, int size) {
         requireAdmin(auth);
-        Long departmentId = auth.role() == Role.SUPER_ADMIN
-                ? requestedDepartmentId : adminDepartmentId(auth);
+        List<Long> departmentIds = adminDepartmentIds(auth);
+        boolean allDepartments = adminHasAllDepartments(auth);
+        Long departmentFilter = auth.role() == Role.SUPER_ADMIN ? requestedDepartmentId : null;
         Page<Complaint> complaints = complaintRepository.findAdminDepartmentComplaints(
-                departmentId, status, priority, pageRequest(page, size));
+                departmentFilter, departmentIds, status, priority,
+                auth.role() == Role.SUPER_ADMIN, allDepartments, pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -591,9 +609,11 @@ public class ComplaintService {
                     "withinHours must be between 1 and 168");
         }
         Instant now = Instant.now();
+        List<Long> departmentIds = adminDepartmentIds(auth);
+        boolean allDepartments = adminHasAllDepartments(auth);
         Page<Complaint> complaints = complaintRepository.findAdminAtRisk(
                 OPEN_STATUSES, now, now.plus(Duration.ofHours(withinHours)),
-                adminDepartmentId(auth), auth.role() == Role.SUPER_ADMIN, pageRequest(page, size));
+                departmentIds, auth.role() == Role.SUPER_ADMIN, allDepartments, pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -601,10 +621,11 @@ public class ComplaintService {
     public PageResponse<ComplaintResponse> assignedTo(Long userId, ComplaintStatus status,
                                                       Priority priority, int page, int size, AuthUser auth) {
         requireAdmin(auth);
-        Long departmentId = adminDepartmentId(auth);
+        List<Long> departmentIds = adminDepartmentIds(auth);
+        boolean allDepartments = adminHasAllDepartments(auth);
         Page<Complaint> complaints = complaintRepository.findAdminAssigned(
-                userId, OPEN_STATUSES, status, priority, departmentId, auth.role() == Role.SUPER_ADMIN,
-                pageRequest(page, size));
+                userId, OPEN_STATUSES, status, priority, departmentIds, auth.role() == Role.SUPER_ADMIN,
+                allDepartments, pageRequest(page, size));
         return PageResponse.from(complaints, ComplaintResponse::from);
     }
 
@@ -673,12 +694,18 @@ public class ComplaintService {
         if (admin == null) {
             throw AppException.unauthorized("USER_NOT_FOUND", "Administrator account was not found");
         }
-        Department department = admin.getDepartment();
-        if (department == null) {
+        Set<Long> departmentIds = admin.getAssignedDepartments().stream()
+                .map(Department::getId).collect(java.util.stream.Collectors.toSet());
+        if (admin.getDepartment() != null) departmentIds.add(admin.getDepartment().getId());
+        if (departmentIds.isEmpty() && !admin.hasAllDepartments()) {
             return historyRepository.findForUnrestrictedDepartments(pageRequest)
                     .stream().map(TimelineEntryResponse::from).toList();
         }
-        return historyRepository.findByDepartmentId(department.getId(), pageRequest)
+        if (admin.hasAllDepartments()) {
+            return historyRepository.findAllByOrderByCreatedAtDesc(pageRequest)
+                    .stream().map(TimelineEntryResponse::from).toList();
+        }
+        return historyRepository.findForDepartmentAdmin(departmentIds, pageRequest)
                 .stream().map(TimelineEntryResponse::from).toList();
     }
 
@@ -774,14 +801,15 @@ public class ComplaintService {
         if (admin == null) {
             return false;
         }
-        Department adminDept = admin.getDepartment();   // null = sab departments
         Department complaintDept = complaint.getDepartment();
-
+        boolean assigned = userHandlesDepartment(admin, complaintDept);
         if (complaintDept.isRestricted()) {
-            // Confidential cell: sirf usi department ka admin
-            return adminDept != null && Objects.equals(adminDept.getId(), complaintDept.getId());
+            return assigned;
         }
-        return adminDept == null || Objects.equals(adminDept.getId(), complaintDept.getId());
+        if (complaint.getRoutingType() == ComplaintRoutingType.DEPARTMENT_HOD) {
+            return assigned;
+        }
+        return true;
     }
 
     private ComplaintResponse transition(String trackingId, ComplaintStatus target,
@@ -830,13 +858,21 @@ public class ComplaintService {
         }
     }
 
-    private Long adminDepartmentId(AuthUser auth) {
-        if (auth.role() == Role.SUPER_ADMIN) {
-            return null;
-        }
+    private List<Long> adminDepartmentIds(AuthUser auth) {
+        if (auth.role() == Role.SUPER_ADMIN) return List.of(-1L);
         User admin = userRepository.findById(auth.id())
                 .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"));
-        return admin.getDepartment() == null ? null : admin.getDepartment().getId();
+        Set<Long> ids = admin.getAssignedDepartments().stream().map(Department::getId)
+                .collect(java.util.stream.Collectors.toSet());
+        if (admin.getDepartment() != null) ids.add(admin.getDepartment().getId());
+        return ids.isEmpty() ? List.of(-1L) : List.copyOf(ids);
+    }
+
+    private boolean adminHasAllDepartments(AuthUser auth) {
+        if (auth.role() == Role.SUPER_ADMIN) return true;
+        return userRepository.findById(auth.id())
+                .orElseThrow(() -> AppException.unauthorized("USER_NOT_FOUND", "User not found"))
+                .hasAllDepartments();
     }
 
     private PageRequest pageRequest(int page, int size) {
@@ -848,13 +884,10 @@ public class ComplaintService {
     }
 
     public User departmentHeadFor(Department department) {
-        List<User> departmentHeads = userRepository.findByDepartmentIdAndRoleAndAccountStatus(
-                department.getId(), Role.ADMIN, AccountStatus.ACTIVE);
-        if (departmentHeads.size() > 1) {
-            throw AppException.conflict("MULTIPLE_DEPARTMENT_HEADS",
-                    "More than one active Admin/HOD is configured for this department");
-        }
-        return departmentHeads.isEmpty() ? null : departmentHeads.get(0);
+        User responsible = department.getDefaultResponsibleAdmin();
+        return responsible != null && responsible.getRole() == Role.ADMIN
+                && responsible.getAccountStatus() == AccountStatus.ACTIVE
+                && userHandlesDepartment(responsible, department) ? responsible : null;
     }
 
     public User assigneeForRouting(ComplaintRoutingType routingType, Department department) {
@@ -866,9 +899,9 @@ public class ComplaintService {
         return userRepository.findByRoleAndAccountStatus(Role.SUPERVISOR, AccountStatus.ACTIVE)
                 .stream()
                 .filter(User::isAvailableForAssignment)
-                .filter(user -> user.getDepartment() == null
-                        ? !department.isRestricted()
-                        : Objects.equals(user.getDepartment().getId(), department.getId()))
+                .filter(user -> GENERAL_INFRASTRUCTURE_DEPARTMENT_NAMES.contains(department.getName())
+                        ? !department.isRestricted() && isGeneralInfrastructureSupervisor(user)
+                        : userHandlesDepartment(user, department))
                 .min(Comparator
                         .comparingLong((User user) -> complaintRepository.countByAssignedSupervisorIdAndStatusNotIn(
                                 user.getId(), List.of(ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED,
@@ -876,6 +909,12 @@ public class ComplaintService {
                                         ComplaintStatus.ADMIN_REVIEW, ComplaintStatus.APPEAL_PENDING)))
                         .thenComparingLong(User::getId))
                 .orElse(null);
+    }
+
+    private boolean isGeneralInfrastructureSupervisor(User user) {
+        return GENERAL_INFRASTRUCTURE_DEPARTMENT_NAMES.stream()
+                .allMatch(name -> user.getAssignedDepartments().stream()
+                        .anyMatch(assigned -> assigned.getName().equalsIgnoreCase(name)));
     }
 
     private String roleLabel(ComplaintRoutingType routingType) {
@@ -886,15 +925,32 @@ public class ComplaintService {
         if (user.getRole() == Role.SUPER_ADMIN) {
             return true;
         }
-        Department targetDepartment = user.getDepartment();
-        if (targetDepartment == null) {
-            return user.getRole() == Role.SUPERVISOR && !complaint.getDepartment().isRestricted()
-                    || user.getRole() == Role.ADMIN && !complaint.getDepartment().isRestricted();
+        if (user.getRole() == Role.SUPERVISOR
+                && complaint.getRoutingType() == ComplaintRoutingType.SUPERVISOR) {
+            return userHandlesDepartment(user, complaint.getDepartment())
+                    && !complaint.getDepartment().isRestricted();
         }
-        if (!Objects.equals(targetDepartment.getId(), complaint.getDepartment().getId())) {
+        if (user.getRole() == Role.ADMIN) {
+            if (complaint.getRoutingType() == ComplaintRoutingType.DEPARTMENT_HOD
+                    || complaint.getDepartment().isRestricted()) {
+                return userHandlesDepartment(user, complaint.getDepartment());
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean userHandlesDepartment(User user, Department department) {
+        if (department == null) {
             return false;
         }
-        return user.getRole() == Role.SUPERVISOR || user.getRole() == Role.ADMIN;
+        if (user.getDepartment() != null
+                && Objects.equals(user.getDepartment().getId(), department.getId())) {
+            return true;
+        }
+        if (user.hasAllDepartments()) return true;
+        return user.getAssignedDepartments().stream()
+                .anyMatch(assigned -> Objects.equals(assigned.getId(), department.getId()));
     }
 
     private User userFor(AuthUser auth) {
