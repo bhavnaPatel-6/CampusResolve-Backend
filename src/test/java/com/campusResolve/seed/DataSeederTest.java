@@ -6,6 +6,7 @@ import com.campusResolve.enums.Priority;
 import com.campusResolve.repository.CategoryRepository;
 import com.campusResolve.repository.DepartmentRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
@@ -22,6 +23,25 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class DataSeederTest {
+
+    @Test
+    void reReadsDepartmentAfterConcurrentDuplicateInsert() {
+        DepartmentRepository departmentRepository = mock(DepartmentRepository.class);
+        CategoryRepository categoryRepository = mock(CategoryRepository.class);
+        Department canteen = new Department("Canteen", "CAN", false);
+        ReflectionTestUtils.setField(canteen, "id", 2L);
+
+        when(departmentRepository.findByCode("CAN"))
+                .thenReturn(Optional.empty(), Optional.of(canteen));
+        when(departmentRepository.save(any(Department.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate"));
+
+        DataSeeder seeder = new DataSeeder(departmentRepository, categoryRepository);
+        Department result = ReflectionTestUtils.invokeMethod(
+                seeder, "getOrCreateDepartment", "CAN", "Canteen");
+
+        assertEquals(canteen, result);
+    }
 
     @Test
     void splitsExistingMessAndCanteenDepartmentAndAddsStoreCategories() {

@@ -6,9 +6,11 @@ import com.campusResolve.enums.Priority;
 import com.campusResolve.repository.CategoryRepository;
 import com.campusResolve.repository.DepartmentRepository;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 @Component
@@ -149,16 +151,26 @@ public class DataSeeder implements CommandLineRunner {
     }
 
     private void ensureSplitDepartments() {
-        Department mess = departmentRepository.findByCode("MSS")
-                .orElseGet(() -> departmentRepository.save(new Department("Mess", "MSS", false)));
+        Department mess = getOrCreateDepartment("MSS", "Mess");
         if (!"Mess".equals(mess.getName())) {
             mess.update("Mess", "MSS", mess.isRestricted());
             departmentRepository.save(mess);
         }
-        departmentRepository.findByCode("CAN")
-                .orElseGet(() -> departmentRepository.save(new Department("Canteen", "CAN", false)));
-        departmentRepository.findByCode("STR")
-                .orElseGet(() -> departmentRepository.save(new Department("Store", "STR", false)));
+        getOrCreateDepartment("CAN", "Canteen");
+        getOrCreateDepartment("STR", "Store");
+    }
+
+    private Department getOrCreateDepartment(String code, String name) {
+        Optional<Department> existing = departmentRepository.findByCode(code);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        try {
+            return departmentRepository.save(new Department(name, code, false));
+        } catch (DataIntegrityViolationException ex) {
+            return departmentRepository.findByCode(code)
+                    .orElseThrow(() -> ex);
+        }
     }
 
     private void archiveExistingCanteenCategories() {
