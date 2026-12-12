@@ -7,5 +7,6 @@ import java.util.List;
 
 public interface CategoryRepository extends JpaRepository<Category, Long> {
     List<Category> findByActiveTrue();
+    List<Category> findByDepartmentId(Long departmentId);
     List<Category> findByDepartmentIdAndActiveTrue(Long departmentId);
 }

@@ -62,6 +62,15 @@ Every department should have one active default responsible Admin for direct
 HOD complaint routing. The selected Admin must be active and have access to
 that department.
 
+The default department catalogue has separate `Mess`, `Canteen`, and `Store`
+departments. `Billing problem`, `Refund request`, `Food quality`, `Food
+quantity`, `Hygiene`, and `Drinking water` categories belong to Canteen;
+`Menu issue`, `Cooking or serving delay`, and food-poisoning concerns remain
+under Mess. Existing installations are updated by the data seeder. The old
+Mess category records are deactivated and kept for complaint history; active
+copies are created under Canteen, so existing complaints keep their recorded
+department and category.
+
 | Method and route | Purpose |
 |---|---|
 | `GET /super-admin/departments/{departmentId}/default-admin` | Retrieve the department and its current default Admin fields. |

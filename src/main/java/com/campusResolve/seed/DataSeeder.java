@@ -34,14 +34,24 @@ public class DataSeeder implements CommandLineRunner {
             "Unsafe campus area", "Suspicious activity", "Building cracks");
 
     private static final Set<String> LOW = Set.of("General campus suggestion");
+    private static final Set<String> CANTEEN_CATEGORIES = Set.of(
+            "Billing problem", "Refund request", "Food quality", "Food quantity", "Hygiene", "Drinking water");
 
     @Override
     public void run(String... args) {
         if (departmentRepository.count() == 0) {
             seedDepartments();
+        } else {
+            ensureSplitDepartments();
         }
         if (categoryRepository.count() == 0) {
             seedCategories();
+        } else {
+            archiveExistingCanteenCategories();
+            ensureDefaultCategories("CAN", "Billing problem", "Refund request", "Food quality",
+                    "Food quantity", "Hygiene", "Drinking water");
+            ensureDefaultCategories("STR", "Item unavailable", "Damaged or defective item",
+                    "Stock shortage", "Store request");
         }
     }
 
@@ -49,7 +59,9 @@ public class DataSeeder implements CommandLineRunner {
         departmentRepository.saveAll(List.of(
                 new Department("Transport", "TRN", false),
                 new Department("Hostel Administration", "HST", false),
-                new Department("Mess and Canteen", "MSS", false),
+                new Department("Mess", "MSS", false),
+                new Department("Canteen", "CAN", false),
+                new Department("Store", "STR", false),
                 new Department("Electrical Maintenance", "ELC", false),
                 new Department("Water and Plumbing", "PLB", false),
                 new Department("Civil and Infrastructure", "CIV", false),
@@ -73,9 +85,10 @@ public class DataSeeder implements CommandLineRunner {
         add("HST", "Room allocation", "Room change", "Furniture damage", "Common-area problem",
                 "Hostel equipment", "Guest or entry issue", "Check-out process",
                 "Security or harassment concern", "Hostel general complaint");
-        add("MSS", "Food quality", "Food quantity", "Hygiene", "Drinking water", "Menu issue",
-                "Billing problem", "Refund request", "Cooking or serving delay",
+        add("MSS", "Menu issue", "Cooking or serving delay",
                 "Food poisoning or suspected contamination");
+        add("CAN", "Billing problem", "Refund request", "Food quality", "Food quantity",
+                "Hygiene", "Drinking water");
         add("ELC", "Light not working", "Ceiling fan not working", "Electrical socket problem",
                 "Power failure", "Switchboard issue", "Exposed wiring", "Electrical burning smell",
                 "Emergency outage", "Cable or generator problem");
@@ -116,6 +129,7 @@ public class DataSeeder implements CommandLineRunner {
                 "Accessible washroom issue", "Accommodation requirement",
                 "Assistive technology support", "Student-support service issue",
                 "Learning support", "Accessibility information issue");
+        add("STR", "Item unavailable", "Damaged or defective item", "Stock shortage", "Store request");
         add("CGC", "Faculty misconduct allegation", "Staff misconduct allegation",
                 "Harassment or bullying", "Discrimination complaint",
                 "Threat or retaliation complaint", "Sexual misconduct allegation",
@@ -130,16 +144,57 @@ public class DataSeeder implements CommandLineRunner {
                 .orElseThrow(() -> new IllegalStateException("Department not found: " + departmentCode));
 
         for (String name : names) {
-            Priority priority = Priority.MEDIUM;
-            if (CRITICAL.contains(name)) {
-                priority = Priority.CRITICAL;
-            } else if (HIGH.contains(name) || dept.isRestricted()) {
-                priority = Priority.HIGH;
-            } else if (LOW.contains(name)) {
-                priority = Priority.LOW;
-            }
-            boolean restricted = dept.isRestricted() || name.startsWith("Food poisoning");
-            categoryRepository.save(new Category(name, dept, priority, CRITICAL.contains(name), restricted));
+            categoryRepository.save(defaultCategory(name, dept));
         }
+    }
+
+    private void ensureSplitDepartments() {
+        Department mess = departmentRepository.findByCode("MSS")
+                .orElseGet(() -> departmentRepository.save(new Department("Mess", "MSS", false)));
+        if (!"Mess".equals(mess.getName())) {
+            mess.update("Mess", "MSS", mess.isRestricted());
+            departmentRepository.save(mess);
+        }
+        departmentRepository.findByCode("CAN")
+                .orElseGet(() -> departmentRepository.save(new Department("Canteen", "CAN", false)));
+        departmentRepository.findByCode("STR")
+                .orElseGet(() -> departmentRepository.save(new Department("Store", "STR", false)));
+    }
+
+    private void archiveExistingCanteenCategories() {
+        Department mess = departmentRepository.findByCode("MSS")
+                .orElseThrow(() -> new IllegalStateException("Department not found: MSS"));
+        for (Category category : categoryRepository.findByDepartmentId(mess.getId())) {
+            if (category.isActive() && CANTEEN_CATEGORIES.contains(category.getName())) {
+                category.setActive(false);
+                categoryRepository.save(category);
+            }
+        }
+    }
+
+    private void ensureDefaultCategories(String departmentCode, String... names) {
+        Department department = departmentRepository.findByCode(departmentCode)
+                .orElseThrow(() -> new IllegalStateException("Department not found: " + departmentCode));
+        Set<String> existingNames = categoryRepository.findByDepartmentIdAndActiveTrue(department.getId()).stream()
+                .map(Category::getName)
+                .collect(java.util.stream.Collectors.toSet());
+        for (String name : names) {
+            if (!existingNames.contains(name)) {
+                categoryRepository.save(defaultCategory(name, department));
+            }
+        }
+    }
+
+    private Category defaultCategory(String name, Department department) {
+        Priority priority = Priority.MEDIUM;
+        if (CRITICAL.contains(name)) {
+            priority = Priority.CRITICAL;
+        } else if (HIGH.contains(name) || department.isRestricted()) {
+            priority = Priority.HIGH;
+        } else if (LOW.contains(name)) {
+            priority = Priority.LOW;
+        }
+        boolean restricted = department.isRestricted() || name.startsWith("Food poisoning");
+        return new Category(name, department, priority, CRITICAL.contains(name), restricted);
     }
 }
