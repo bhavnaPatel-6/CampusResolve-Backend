@@ -6,10 +6,8 @@ import com.campusResolve.enums.Priority;
 import com.campusResolve.repository.CategoryRepository;
 import com.campusResolve.repository.DepartmentRepository;
 import org.springframework.boot.CommandLineRunner;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -58,27 +56,25 @@ public class DataSeeder implements CommandLineRunner {
     }
 
     private void seedDepartments() {
-        departmentRepository.saveAll(List.of(
-                new Department("Transport", "TRN", false),
-                new Department("Hostel Administration", "HST", false),
-                new Department("Mess", "MSS", false),
-                new Department("Canteen", "CAN", false),
-                new Department("Store", "STR", false),
-                new Department("Electrical Maintenance", "ELC", false),
-                new Department("Water and Plumbing", "PLB", false),
-                new Department("Civil and Infrastructure", "CIV", false),
-                new Department("Housekeeping and Sanitation", "HSK", false),
-                new Department("IT and Network Support", "ITN", false),
-                new Department("Laboratories and Technical Support", "LAB", false),
-                new Department("Accounts and Fees", "ACC", false),
-                new Department("Academics and Examination", "ACD", false),
-                new Department("Library", "LIB", false),
-                new Department("Sports and Recreation", "SPT", false),
-                new Department("Security and Campus Safety", "SEC", false),
-                new Department("Accessibility and Student Support", "ACS", false),
-                new Department("Confidential Grievance Cell", "CGC", true),
-                new Department("General / Other", "GEN", false)
-        ));
+        getOrCreateDepartment("TRN", "Transport");
+        getOrCreateDepartment("HST", "Hostel Administration");
+        getOrCreateDepartment("MSS", "Mess");
+        getOrCreateDepartment("CAN", "Canteen");
+        getOrCreateDepartment("STR", "Store");
+        getOrCreateDepartment("ELC", "Electrical Maintenance");
+        getOrCreateDepartment("PLB", "Water and Plumbing");
+        getOrCreateDepartment("CIV", "Civil and Infrastructure");
+        getOrCreateDepartment("HSK", "Housekeeping and Sanitation");
+        getOrCreateDepartment("ITN", "IT and Network Support");
+        getOrCreateDepartment("LAB", "Laboratories and Technical Support");
+        getOrCreateDepartment("ACC", "Accounts and Fees");
+        getOrCreateDepartment("ACD", "Academics and Examination");
+        getOrCreateDepartment("LIB", "Library");
+        getOrCreateDepartment("SPT", "Sports and Recreation");
+        getOrCreateDepartment("SEC", "Security and Campus Safety");
+        getOrCreateDepartment("ACS", "Accessibility and Student Support");
+        getOrCreateDepartment("CGC", "Confidential Grievance Cell");
+        getOrCreateDepartment("GEN", "General / Other");
     }
 
     private void seedCategories() {
@@ -154,7 +150,12 @@ public class DataSeeder implements CommandLineRunner {
         Department mess = getOrCreateDepartment("MSS", "Mess");
         if (!"Mess".equals(mess.getName())) {
             mess.update("Mess", "MSS", mess.isRestricted());
-            departmentRepository.save(mess);
+            try {
+                departmentRepository.save(mess);
+            } catch (RuntimeException ex) {
+                departmentRepository.findByCode("MSS")
+                        .orElseThrow(() -> ex);
+            }
         }
         getOrCreateDepartment("CAN", "Canteen");
         getOrCreateDepartment("STR", "Store");
@@ -165,10 +166,26 @@ public class DataSeeder implements CommandLineRunner {
         if (existing.isPresent()) {
             return existing.get();
         }
+        Optional<Department> existingName = departmentRepository.findByNameIgnoreCase(name);
+        if (existingName.isPresent()) {
+            Department department = existingName.get();
+            if (!code.equals(department.getCode())) {
+                department.update(department.getName(), code, department.isRestricted());
+                try {
+                    return departmentRepository.save(department);
+                } catch (RuntimeException ex) {
+                    return departmentRepository.findByCode(code)
+                            .orElseGet(() -> departmentRepository.findByNameIgnoreCase(name)
+                                    .orElseThrow(() -> ex));
+                }
+            }
+            return department;
+        }
         try {
             return departmentRepository.save(new Department(name, code, false));
-        } catch (DataIntegrityViolationException ex) {
+        } catch (RuntimeException ex) {
             return departmentRepository.findByCode(code)
+                    .or(() -> departmentRepository.findByNameIgnoreCase(name))
                     .orElseThrow(() -> ex);
         }
     }

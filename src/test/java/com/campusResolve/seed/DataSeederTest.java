@@ -25,6 +25,24 @@ import static org.mockito.Mockito.when;
 class DataSeederTest {
 
     @Test
+    void reusesDepartmentWhenNameExistsUnderOldCode() {
+        DepartmentRepository departmentRepository = mock(DepartmentRepository.class);
+        CategoryRepository categoryRepository = mock(CategoryRepository.class);
+        Department existing = new Department("Canteen", "OLD", false);
+        ReflectionTestUtils.setField(existing, "id", 2L);
+
+        when(departmentRepository.findByCode("CAN")).thenReturn(Optional.empty());
+        when(departmentRepository.findByNameIgnoreCase("Canteen")).thenReturn(Optional.of(existing));
+        when(departmentRepository.save(any(Department.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        DataSeeder seeder = new DataSeeder(departmentRepository, categoryRepository);
+        Department result = ReflectionTestUtils.invokeMethod(
+                seeder, "getOrCreateDepartment", "CAN", "Canteen");
+
+        assertEquals("CAN", result.getCode());
+    }
+
+    @Test
     void reReadsDepartmentAfterConcurrentDuplicateInsert() {
         DepartmentRepository departmentRepository = mock(DepartmentRepository.class);
         CategoryRepository categoryRepository = mock(CategoryRepository.class);
