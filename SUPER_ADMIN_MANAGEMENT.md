@@ -94,9 +94,24 @@ unauthorized account.
 
 `POST /super-admin/students/import/validate` and
 `POST /super-admin/students/import/confirm` accept multipart field `file`.
-CSV fields follow standard quoted-field parsing; required headers are checked
-before importing. Each row is written independently so a bad row does not
-roll back successful rows. Failed row reports are stored with their batch and
-remain available at
+CSV fields follow standard quoted-field parsing; `.xlsx` is also supported.
+Required headers support either `Student Name` or `First Name` plus `Last Name`,
+`Enrollment Number` or `Roll Number`, `Degree & Branch` or `Branch`, `Email`,
+`Academic Year`, `Campus`, and `Student Category`. `Middle Name` is optional;
+phone/mobile number is optional. Enrollment values are stored as strings.
+Before confirmation, the validation endpoint reports row-specific errors,
+including duplicate emails and enrollment numbers. Confirmation imports valid
+rows independently, reports imported, failed, and duplicate counts, and keeps
+row errors available through the batch error endpoint. Failed row reports are
+stored with their batch and remain available at
 `GET /super-admin/students/import/{batchId}/errors` after an application
 restart.
+
+Student dashboard list/detail endpoints are `GET /super-admin/students` and
+`GET /super-admin/students/{studentId}`. The list is paginated and supports
+search plus campus, department, academic year, category, and account-status
+filters. Student accounts can be deactivated with
+`PATCH /super-admin/students/{studentId}/status` or soft-deleted with
+`DELETE /super-admin/students/{studentId}`. Deletion disables the account,
+revokes refresh tokens, clears active assignments, and retains complaint and
+audit history; it does not physically erase the database record.

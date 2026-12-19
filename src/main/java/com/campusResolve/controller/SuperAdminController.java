@@ -6,6 +6,7 @@ import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.AccountStatus;
 import com.campusResolve.enums.Role;
+import com.campusResolve.enums.StudentCategory;
 import com.campusResolve.security.AuthUser;
 import com.campusResolve.service.ComplaintService;
 import com.campusResolve.service.SuperAdminAnalyticsService;
@@ -132,8 +133,22 @@ public class SuperAdminController {
     }
 
     @GetMapping("/students")
-    public ApiResponse<List<UserResponse>> students() {
-        return ApiResponse.ok(superAdminService.students());
+    public ApiResponse<PageResponse<UserResponse>> students(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) AccountStatus status,
+            @RequestParam(required = false) Long campusId,
+            @RequestParam(required = false) Long departmentId,
+            @RequestParam(required = false) String academicYear,
+            @RequestParam(required = false) StudentCategory studentCategory) {
+        return ApiResponse.ok(superAdminService.students(search, status, campusId, departmentId,
+                academicYear, studentCategory, page, size));
+    }
+
+    @GetMapping("/students/{studentId}")
+    public ApiResponse<UserResponse> student(@PathVariable Long studentId) {
+        return ApiResponse.ok(superAdminService.student(studentId));
     }
 
     @GetMapping("/students/summary")
@@ -158,6 +173,22 @@ public class SuperAdminController {
             @Valid @RequestBody StudentCategoryUpdateRequest request) {
         return ApiResponse.ok(superAdminService.updateStudentCategory(studentId, request),
                 "Student category updated");
+    }
+
+    @PatchMapping("/students/{studentId}/status")
+    public ApiResponse<UserResponse> updateStudentStatus(
+            @PathVariable Long studentId,
+            @Valid @RequestBody UserStatusRequest request,
+            @AuthenticationPrincipal AuthUser auth) {
+        return ApiResponse.ok(superAdminService.updateStudentStatus(
+                studentId, request.accountStatus(), auth), "Student status updated");
+    }
+
+    @DeleteMapping("/students/{studentId}")
+    public ApiResponse<Void> deleteStudent(@PathVariable Long studentId,
+                                           @AuthenticationPrincipal AuthUser auth) {
+        superAdminService.deleteStudent(studentId, auth);
+        return ApiResponse.ok(null, "Student deactivated; complaint history retained");
     }
 
     @PostMapping(value = "/students/import/validate", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

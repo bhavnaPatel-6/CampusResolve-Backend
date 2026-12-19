@@ -76,8 +76,15 @@ public class StudentSpreadsheetImportService {
         String errorCsv = createErrorCsv(errors);
         int failed = records.size() - imported;
         batchRepository.save(new StudentImportBatch(batchId, records.size(), imported, failed, errorCsv));
+        int duplicates = (int) errors.stream()
+                .filter(error -> error.errors().stream().anyMatch(message ->
+                        message.toLowerCase(Locale.ROOT).contains("duplicate")
+                                || message.toLowerCase(Locale.ROOT).contains("already exists")))
+                .map(StudentImportRowError::rowNumber)
+                .distinct()
+                .count();
         StudentImportConfirmResponse response = new StudentImportConfirmResponse(
-                batchId, records.size(), imported, failed, errors);
+                batchId, records.size(), imported, failed, duplicates, errors);
         return response;
     }
 
@@ -147,9 +154,11 @@ public class StudentSpreadsheetImportService {
         if (record.rollNumber == null || record.rollNumber.isBlank()) errors.add("Roll Number is required");
         if (record.email == null || record.email.isBlank()) errors.add("Email is required");
         else if (!record.email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) errors.add("Invalid email address");
+        if (record.branch == null || record.branch.isBlank()) errors.add("Degree & Branch is required");
+        if (record.yearOfStudy == null || record.yearOfStudy.isBlank()) errors.add("Academic Year is required");
         if (record.category == null) errors.add("Invalid or missing Student Category");
-        if (record.campus != null && !record.campus.isBlank()
-                && findCampus(record.campus) == null) errors.add("Invalid campus");
+        if (record.campus == null || record.campus.isBlank()) errors.add("Campus is required");
+        else if (findCampus(record.campus) == null) errors.add("Invalid campus");
         return errors;
     }
 
@@ -212,7 +221,7 @@ public class StudentSpreadsheetImportService {
             Map<String, Integer> columns = new LinkedHashMap<>();
             DataFormatter formatter = new DataFormatter();
             for (Cell cell : header) {
-                columns.put(normalizeHeader(formatter.formatCellValue(cell)), cell.getColumnIndex());
+                columns.put(canonicalHeader(formatter.formatCellValue(cell)), cell.getColumnIndex());
             }
             for (int i = 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
@@ -226,9 +235,21 @@ public class StudentSpreadsheetImportService {
     private Map<String, Integer> headerColumns(List<String> headers) {
         Map<String, Integer> columns = new LinkedHashMap<>();
         for (int i = 0; i < headers.size(); i++) {
-            columns.put(normalizeHeader(headers.get(i)), i);
+            columns.put(canonicalHeader(headers.get(i)), i);
         }
         return columns;
+    }
+
+    private String canonicalHeader(String value) {
+        String header = normalizeHeader(value);
+        return switch (header) {
+            case "enrollment number", "enrolment number" -> "roll number";
+            case "degree & branch", "degree and branch" -> "branch";
+            case "phone number", "phone" -> "mobile number";
+            case "last name", "surname" -> "last name";
+            case "name" -> "student name";
+            default -> header;
+        };
     }
 
     private String normalizeHeader(String header) {
@@ -240,7 +261,7 @@ public class StudentSpreadsheetImportService {
 
     private ParsedStudent parsedRow(List<String> values, Map<String, Integer> columns, int rowNumber) {
         return new ParsedStudent(rowNumber,
-                value(values, columns, "student name"),
+                studentName(values, columns),
                 value(values, columns, "roll number"),
                 value(values, columns, "email"),
                 value(values, columns, "mobile number"),
@@ -252,7 +273,7 @@ public class StudentSpreadsheetImportService {
 
     private ParsedStudent parsedRow(Row row, Map<String, Integer> columns, int rowNumber) {
         return new ParsedStudent(rowNumber,
-                xlsxValue(row, columns, "student name"),
+                studentName(row, columns),
                 xlsxValue(row, columns, "roll number"),
                 xlsxValue(row, columns, "email"),
                 xlsxValue(row, columns, "mobile number"),
@@ -265,6 +286,27 @@ public class StudentSpreadsheetImportService {
     private String value(List<String> values, Map<String, Integer> columns, String header) {
         Integer index = columns.get(header);
         return index == null || index >= values.size() ? null : trim(values.get(index));
+    }
+
+    private String studentName(List<String> values, Map<String, Integer> columns) {
+        String combined = value(values, columns, "student name");
+        if (combined != null && !combined.isBlank()) return combined;
+        return joinName(value(values, columns, "first name"),
+                value(values, columns, "middle name"), value(values, columns, "last name"));
+    }
+
+    private String studentName(Row row, Map<String, Integer> columns) {
+        String combined = xlsxValue(row, columns, "student name");
+        if (combined != null && !combined.isBlank()) return combined;
+        return joinName(xlsxValue(row, columns, "first name"),
+                xlsxValue(row, columns, "middle name"), xlsxValue(row, columns, "last name"));
+    }
+
+    private String joinName(String first, String middle, String last) {
+        return java.util.stream.Stream.of(first, middle, last)
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::trim)
+                .collect(java.util.stream.Collectors.joining(" "));
     }
 
     private String xlsxValue(Row row, Map<String, Integer> columns, String header) {
@@ -292,10 +334,16 @@ public class StudentSpreadsheetImportService {
     }
 
     private List<String> missingColumns(Map<String, Integer> columns) {
-        return List.of("student name", "roll number", "email", "mobile number",
-                        "branch", "academic year", "student category").stream()
-                .filter(column -> !columns.containsKey(column))
-                .toList();
+        List<String> missing = new ArrayList<>();
+        if (!columns.containsKey("student name")
+                && !(columns.containsKey("first name") && columns.containsKey("last name"))) {
+            missing.add("student name (or first name and last name)");
+        }
+        for (String column : List.of("roll number", "email", "branch", "academic year",
+                "student category", "campus")) {
+            if (!columns.containsKey(column)) missing.add(column);
+        }
+        return missing;
     }
 
     private List<List<String>> parseCsvRecords(String csv) {

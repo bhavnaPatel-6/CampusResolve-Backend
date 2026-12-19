@@ -79,21 +79,48 @@ responsible Admin assignment, see [Super Admin management APIs](./SUPER_ADMIN_MA
 
 Super Admin APIs are available at:
 
-- `GET /api/v1/super-admin/students`
+- `GET /api/v1/super-admin/students?page=0&size=20&search=alex&campusId=1&departmentId=3&academicYear=2028&studentCategory=HOSTELER&status=ACTIVE`
+- `GET /api/v1/super-admin/students/{studentId}`
 - `GET /api/v1/super-admin/students/summary`
 - `POST /api/v1/super-admin/students`
 - `PUT /api/v1/super-admin/students/{studentId}`
 - `PATCH /api/v1/super-admin/students/{studentId}/category`
+- `PATCH /api/v1/super-admin/students/{studentId}/status`
+- `DELETE /api/v1/super-admin/students/{studentId}`
 - `POST /api/v1/super-admin/students/import/validate`
 - `POST /api/v1/super-admin/students/import/confirm`
 - `GET /api/v1/super-admin/students/import/{batchId}/errors`
 
 Spreadsheet validation and confirmation accept multipart field `file` and only
-support `.xlsx` and `.csv`. Columns use: Student Name, Roll Number, Email,
-Mobile Number, Branch, Academic Year, Campus, and Student Category. Student
-Category must be `DAY_SCHOLAR` or `HOSTELER`.
+support `.xlsx` and `.csv`. Required fields are student name (either a combined
+`Student Name` field or `First Name` and `Last Name`), enrollment/roll number,
+email, `Degree & Branch` (also accepted as `Branch`), academic year, campus,
+and student category. `Middle Name` is optional, and phone/mobile number is
+optional. Enrollment values are read as strings; for Excel, format the column
+as text if leading zeroes must be retained. Student Category must be
+`DAY_SCHOLAR` or `HOSTELER`.
 
-`GET /api/v1/auth/me` and login/profile responses include `collegeId` as the
-roll number, plus `mobileNumber` and `studentCategory`. A student with
+For student create/update JSON, the existing `rollNumber`, `branch`, and
+`yearOfStudy` properties remain supported; `enrollmentNumber`,
+`degreeAndBranch`, and `academicYear` are accepted as aliases. Student
+responses include both the existing properties (`collegeId`, `branch`,
+`yearOfStudy`) and the clearer aliases (`enrollmentNumber`, `degreeAndBranch`,
+`academicYear`). The combined degree-and-branch value is stored in the
+existing branch field.
+
+The paginated student response includes `items`, `page`, `size`,
+`totalElements`, `totalPages`, `first`, and `last`. Search matches student
+name, email, and enrollment number. Filters can be combined. If `status` is
+omitted, all account statuses are included.
+
+Student deletion is a soft delete: the account is disabled, refresh tokens are
+revoked, active complaint assignments are returned to the unassigned queue,
+and complaint/audit history is retained. The Super Admin may also deactivate
+or suspend a student through the status endpoint. Permanent database deletion
+is intentionally not performed.
+
+`GET /api/v1/auth/me` and login/profile responses include `collegeId` and
+`enrollmentNumber` as the roll number, plus `mobileNumber` and
+`studentCategory`. A student with
 `DAY_SCHOLAR` category cannot submit a complaint to Hostel Administration.
 This is enforced by the backend, not only by the Flutter application.

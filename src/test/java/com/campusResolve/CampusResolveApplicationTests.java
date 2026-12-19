@@ -11,6 +11,7 @@ import com.campusResolve.enums.LocationType;
 import com.campusResolve.enums.ComplaintStatus;
 import com.campusResolve.enums.Priority;
 import com.campusResolve.enums.Role;
+import com.campusResolve.enums.StudentCategory;
 import com.campusResolve.repository.CategoryRepository;
 import com.campusResolve.repository.ComplaintRepository;
 import com.campusResolve.repository.DepartmentRepository;
@@ -428,6 +429,87 @@ class CampusResolveApplicationTests {
 				.getAssignedSupervisor() == null);
 		assertTrue(complaintHistoryRepository.findByComplaintIdOrderByCreatedAtAsc(complaint.getId())
 				.stream().anyMatch(history -> history.getNote().contains("returned to the unassigned queue")));
+	}
+
+	@Test
+	void superAdminCanSearchFilterPageAndViewStudentsThenSoftDeleteOne() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		Department department = departmentRepository.save(new Department(
+				"Student Management Department " + suffix, "SM" + suffix.toUpperCase(), false));
+		Location campus = locationRepository.save(new Location(
+				"Student Management Campus " + suffix, LocationType.CAMPUS, null));
+		User student = new User("Student Management " + suffix,
+				"student-management-" + suffix + "@campus.test",
+				passwordEncoder.encode("StudentPassword@123"), Role.USER);
+		student.setCollegeId("000" + suffix);
+		student.setBranch("B.Tech - Computer Science");
+		student.setYearOfStudy("2028");
+		student.setStudentCategory(StudentCategory.DAY_SCHOLAR);
+		student.setCampus(campus);
+		student.setDepartment(department);
+		student = userRepository.save(student);
+
+		String token = login("superadmin@campus.test", "accessToken");
+		mockMvc.perform(get("/api/v1/super-admin/students")
+						.header("Authorization", "Bearer " + token)
+						.param("page", "0")
+						.param("size", "1")
+						.param("search", suffix)
+						.param("campusId", campus.getId().toString())
+						.param("departmentId", department.getId().toString())
+						.param("academicYear", "2028")
+						.param("studentCategory", "DAY_SCHOLAR")
+						.param("status", "ACTIVE"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.totalElements").value(1))
+				.andExpect(jsonPath("$.data.items[0].id").value(student.getId()))
+				.andExpect(jsonPath("$.data.size").value(1));
+
+		mockMvc.perform(get("/api/v1/super-admin/students/" + student.getId())
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.collegeId").value("000" + suffix))
+				.andExpect(jsonPath("$.data.enrollmentNumber").value("000" + suffix))
+				.andExpect(jsonPath("$.data.email").value(student.getEmail()));
+
+		mockMvc.perform(delete("/api/v1/super-admin/students/" + student.getId())
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk());
+		assertTrue(userRepository.findById(student.getId()).orElseThrow().getAccountStatus()
+				== AccountStatus.DISABLED);
+	}
+
+	@Test
+	void superAdminCanCreateAndEditStudentUsingDashboardFieldNamesWithoutPhone() throws Exception {
+		String suffix = UUID.randomUUID().toString().substring(0, 8);
+		Location campus = locationRepository.save(new Location(
+				"Student Create Campus " + suffix, LocationType.CAMPUS, null));
+		String token = login("superadmin@campus.test", "accessToken");
+
+		String created = mockMvc.perform(post("/api/v1/super-admin/students")
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("""
+								{"name":"Student %s","enrollmentNumber":"000%s",
+								"email":"student-create-%s@campus.test",
+								"degreeAndBranch":"B.Tech - Computer Science","academicYear":"2028",
+								"campusId":%d,"studentCategory":"DAY_SCHOLAR"}
+								""".formatted(suffix, suffix, suffix, campus.getId())))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.enrollmentNumber").value("000" + suffix))
+				.andExpect(jsonPath("$.data.degreeAndBranch").value("B.Tech - Computer Science"))
+				.andExpect(jsonPath("$.data.academicYear").value("2028"))
+				.andReturn().getResponse().getContentAsString();
+		Long studentId = ((Number) JsonPath.read(created, "$.data.id")).longValue();
+
+		mockMvc.perform(put("/api/v1/super-admin/students/" + studentId)
+						.header("Authorization", "Bearer " + token)
+						.contentType(APPLICATION_JSON)
+						.content("{\"email\":\"student-updated-" + suffix
+								+ "@campus.test\",\"degreeAndBranch\":\"B.Sc - Mathematics\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.email").value("student-updated-" + suffix + "@campus.test"))
+				.andExpect(jsonPath("$.data.degreeAndBranch").value("B.Sc - Mathematics"));
 	}
 
 	@Test

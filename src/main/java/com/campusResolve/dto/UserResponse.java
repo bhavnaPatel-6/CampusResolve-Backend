@@ -7,7 +7,8 @@ import com.campusResolve.enums.StudentCategory;
 import java.util.List;
 
 public record UserResponse(Long id, String name, String email, String collegeId,
-                           String branch, String yearOfStudy, Role role,
+                           String enrollmentNumber, String branch, String degreeAndBranch,
+                           String yearOfStudy, String academicYear, Role role,
                            Long campusId, String campusName, Long departmentId, String departmentName,
                            Boolean availableForAssignment, AccountStatus accountStatus,
                            boolean emailVerified, String mobileNumber, StudentCategory studentCategory,
@@ -21,7 +22,8 @@ public record UserResponse(Long id, String name, String email, String collegeId,
         Boolean availableForAssignment = u.getRole() == Role.SUPERVISOR
                 ? u.isAvailableForAssignment() : null;
         return new UserResponse(u.getId(), u.getName(), u.getEmail(), u.getCollegeId(),
-                u.getBranch(), u.getYearOfStudy(), u.getRole(),
+                u.getCollegeId(), u.getBranch(), u.getBranch(), u.getYearOfStudy(),
+                u.getYearOfStudy(), u.getRole(),
                 campusId, campusName, departmentId, departmentName, availableForAssignment,
                 u.getAccountStatus(), u.isEmailVerified(), u.getMobileNumber(),
                 u.getStudentCategory(),

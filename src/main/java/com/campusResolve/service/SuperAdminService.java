@@ -12,6 +12,9 @@ import com.campusResolve.security.AuthUser;
 import com.campusResolve.enums.ComplaintStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -90,9 +93,29 @@ public class SuperAdminService {
     }
 
     @Transactional(readOnly = true)
-    public List<UserResponse> students() {
-        return userRepository.findByRoleAndAccountStatus(Role.USER, AccountStatus.ACTIVE)
-                .stream().map(UserResponse::from).toList();
+    public PageResponse<UserResponse> students(String search, AccountStatus status, Long campusId,
+                                                Long departmentId, String academicYear,
+                                                StudentCategory studentCategory, int page, int size) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw AppException.badRequest("INVALID_PAGE",
+                    "Page must be non-negative and size must be between 1 and 100");
+        }
+        String normalizedSearch = search == null || search.isBlank() ? null : search.trim();
+        String normalizedYear = academicYear == null || academicYear.isBlank()
+                ? null : academicYear.trim();
+        Page<User> students = userRepository.searchStudents(status, campusId, departmentId,
+                normalizedYear, studentCategory, normalizedSearch,
+                PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "id")));
+        return PageResponse.from(students, UserResponse::from);
+    }
+
+    @Transactional(readOnly = true)
+    public UserResponse student(Long studentId) {
+        User user = findUser(studentId);
+        if (user.getRole() != Role.USER) {
+            throw AppException.notFound("STUDENT_NOT_FOUND", "Student was not found");
+        }
+        return UserResponse.from(user);
     }
 
     @Transactional
@@ -132,8 +155,21 @@ public class SuperAdminService {
         if (user.getRole() != Role.USER) {
             throw AppException.badRequest("NOT_STUDENT", "The selected account is not a student");
         }
+        if (request.email() != null) {
+            String email = request.email().trim().toLowerCase(Locale.ROOT);
+            if (email.isBlank()) {
+                throw AppException.badRequest("INVALID_EMAIL", "Email cannot be blank");
+            }
+            if (!email.equals(user.getEmail()) && userRepository.existsByEmail(email)) {
+                throw AppException.conflict("EMAIL_IN_USE", "A student account with this email already exists");
+            }
+            user.setEmail(email);
+        }
         if (request.rollNumber() != null) {
             String rollNumber = request.rollNumber().trim();
+            if (rollNumber.isBlank()) {
+                throw AppException.badRequest("INVALID_ROLL_NUMBER", "Enrollment number cannot be blank");
+            }
             if (!Objects.equals(user.getCollegeId(), rollNumber)
                     && userRepository.existsByCollegeId(rollNumber)) {
                 throw AppException.conflict("ROLL_NUMBER_IN_USE",
@@ -141,13 +177,46 @@ public class SuperAdminService {
             }
             user.setCollegeId(rollNumber);
         }
-        if (request.name() != null) user.setName(request.name().trim());
+        if (request.name() != null) {
+            if (request.name().isBlank()) {
+                throw AppException.badRequest("INVALID_NAME", "Name cannot be blank");
+            }
+            user.setName(request.name().trim());
+        }
         if (request.mobileNumber() != null) user.setMobileNumber(blankToNull(request.mobileNumber()));
-        if (request.branch() != null) user.setBranch(blankToNull(request.branch()));
-        if (request.yearOfStudy() != null) user.setYearOfStudy(blankToNull(request.yearOfStudy()));
+        if (request.branch() != null) {
+            if (request.branch().isBlank()) {
+                throw AppException.badRequest("INVALID_DEGREE_BRANCH", "Degree and branch cannot be blank");
+            }
+            user.setBranch(request.branch().trim());
+        }
+        if (request.yearOfStudy() != null) {
+            if (request.yearOfStudy().isBlank()) {
+                throw AppException.badRequest("INVALID_ACADEMIC_YEAR", "Academic year cannot be blank");
+            }
+            user.setYearOfStudy(request.yearOfStudy().trim());
+        }
         if (request.campusId() != null) user.setCampus(activeCampus(request.campusId()));
         if (request.departmentId() != null) user.setDepartment(activeDepartment(request.departmentId()));
         return UserResponse.from(userRepository.save(user));
+    }
+
+    @Transactional
+    public UserResponse updateStudentStatus(Long studentId, AccountStatus status, AuthUser actor) {
+        User student = findUser(studentId);
+        if (student.getRole() != Role.USER) {
+            throw AppException.notFound("STUDENT_NOT_FOUND", "Student was not found");
+        }
+        return updateUserStatus(studentId, status, actor);
+    }
+
+    @Transactional
+    public void deleteStudent(Long studentId, AuthUser actor) {
+        User student = findUser(studentId);
+        if (student.getRole() != Role.USER) {
+            throw AppException.notFound("STUDENT_NOT_FOUND", "Student was not found");
+        }
+        deleteUser(studentId, actor);
     }
 
     @Transactional

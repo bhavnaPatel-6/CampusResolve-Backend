@@ -7,5 +7,6 @@ public record StudentImportConfirmResponse(
         int totalProcessed,
         int importedCount,
         int failedCount,
+        int duplicateCount,
         List<StudentImportRowError> rowErrors) {
 }
